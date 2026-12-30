@@ -1,0 +1,159 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
+    "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+input:focus,
+textarea:focus {
+  outline: none;
+}
+
+/* Custom sleek macOS scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.38);
+}
+
+/* --- Craig Federighi Motion Physics --- */
+@keyframes dock-bounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  28% {
+    transform: translateY(-20px);
+  }
+  52% {
+    transform: translateY(0);
+  }
+  70% {
+    transform: translateY(-11px);
+  }
+  86% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes island-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fade-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.anim-bounce {
+  animation: dock-bounce 0.68s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.anim-island-in {
+  animation: island-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-pop-in {
+  animation: fade-scale-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.eq-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 13px;
+}
+
+.eq-bars span {
+  display: block;
+  width: 2.5px;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #7be0ff, #0a84ff);
+  transform-origin: center;
+  animation: eq-bar 0.72s ease-in-out infinite;
+}
+
+.eq-bars span:nth-child(2) {
+  animation-delay: 0.14s;
+  animation-duration: 0.62s;
+}
+.eq-bars span:nth-child(3) {
+  animation-delay: 0.28s;
+  animation-duration: 0.8s;
+}
+.eq-bars span:nth-child(4) {
+  animation-delay: 0.08s;
+  animation-duration: 0.66s;
+}
+.eq-bars span:nth-child(5) {
+  animation-delay: 0.22s;
+  animation-duration: 0.76s;
+}
+.eq-bars.paused span {
+  animation-play-state: paused;
+  transform: scaleY(0.32);
+  opacity: 0.6;
+}
