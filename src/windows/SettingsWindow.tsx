@@ -229,12 +229,22 @@ export const SettingsWindow: React.FC = () => {
               <ShieldCheck size={13} color="#30D158" /> Restore Taskbar
             </button>
             <button
-              onClick={() => api.runSystemAction("quit")}
+              onClick={() => getCurrentWindow().hide()}
               className="glass-pill-btn"
-              style={{ justifyContent: "center", fontSize: 11, color: "#FF6961" }}
+              style={{ justifyContent: "center", fontSize: 11 }}
             >
-              Quit Yangitu
+              Minimize to Tray
             </button>
+            <div
+              style={{
+                fontSize: 9.5,
+                color: "var(--text-muted)",
+                textAlign: "center",
+                marginTop: 5,
+              }}
+            >
+              Right-click tray icon to quit
+            </div>
           </div>
 
           {/* Main Content Pane */}
@@ -268,6 +278,27 @@ export const SettingsWindow: React.FC = () => {
             >
               {tab === "appearance" && (
                 <>
+                  {/* Prominent quick control for Windows Taskbar */}
+                  <div
+                    style={{
+                      ...cardStyle,
+                      border: "1px solid rgba(10,132,255,0.35)",
+                      background: "rgba(10,132,255,0.1)",
+                    }}
+                  >
+                    <ToggleRow
+                      title="Hide Original Windows Taskbar"
+                      desc="Sembunyikan Taskbar Windows secara langsung (otomatis pulih saat Quit / Uninstall)"
+                      checked={config.dock.hide_windows_taskbar}
+                      onChange={(v) =>
+                        saveConfig({
+                          ...config,
+                          dock: { ...config.dock, hide_windows_taskbar: v },
+                        })
+                      }
+                    />
+                  </div>
+
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                     {THEMES.map((t) => {
                       const active = config.theme === t.id;
@@ -367,7 +398,8 @@ export const SettingsWindow: React.FC = () => {
                     </div>
                     {divider}
                     <ToggleRow
-                      title="Show Menu Bar"
+                      title="Show Top Menu Bar (Optional)"
+                      desc="OFF by default for Clean Mode (no top-left / top-right clutter)"
                       checked={config.menubar_enabled}
                       onChange={(v) => saveConfig({ ...config, menubar_enabled: v })}
                     />
@@ -415,8 +447,8 @@ export const SettingsWindow: React.FC = () => {
                       </div>
                       <input
                         type="range"
-                        min={36}
-                        max={64}
+                        min={32}
+                        max={72}
                         value={config.dock.icon_size}
                         onChange={(e) =>
                           saveConfig({
@@ -446,7 +478,7 @@ export const SettingsWindow: React.FC = () => {
                       <input
                         type="range"
                         min={1.0}
-                        max={1.85}
+                        max={2.0}
                         step={0.05}
                         value={config.dock.magnification}
                         onChange={(e) =>
@@ -455,6 +487,39 @@ export const SettingsWindow: React.FC = () => {
                             dock: {
                               ...config.dock,
                               magnification: Number(e.target.value),
+                            },
+                          })
+                        }
+                        style={{ width: "100%", accentColor: "var(--accent)" }}
+                      />
+                    </div>
+                    {divider}
+                    <div style={{ padding: "12px 14px" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          fontSize: 13,
+                          fontWeight: 600,
+                          marginBottom: 6,
+                        }}
+                      >
+                        <span>Bottom Margin</span>
+                        <span style={{ color: "var(--text-secondary)" }}>
+                          {config.dock.bottom_margin ?? 8}px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={28}
+                        value={config.dock.bottom_margin ?? 8}
+                        onChange={(e) =>
+                          saveConfig({
+                            ...config,
+                            dock: {
+                              ...config.dock,
+                              bottom_margin: Number(e.target.value),
                             },
                           })
                         }
@@ -474,8 +539,8 @@ export const SettingsWindow: React.FC = () => {
                     />
                     {divider}
                     <ToggleRow
-                      title="Hide Windows Taskbar"
-                      desc="Auto-restores safely when Yangitu closes or crashes"
+                      title="Hide Original Windows Taskbar"
+                      desc="Sembunyikan Taskbar Windows asli secara langsung & aman (auto-restore saat Quit / crash)"
                       checked={config.dock.hide_windows_taskbar}
                       onChange={(v) =>
                         saveConfig({
@@ -602,9 +667,26 @@ export const SettingsWindow: React.FC = () => {
 
               {tab === "notch" && (
                 <div style={cardStyle}>
+                  <div
+                    style={{
+                      padding: "11px 14px",
+                      background: "#000000",
+                      color: "rgba(255,255,255,0.88)",
+                      fontSize: 11.5,
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span>Style: <strong>OLED Matte Black (#000000)</strong></span>
+                    <span style={{ fontSize: 10, color: "rgba(255,255,255,0.5)" }}>
+                      Unified across all themes
+                    </span>
+                  </div>
+                  {divider}
                   <ToggleRow
                     title="Enable Dynamic Island"
-                    desc="Interactive top-center notch with Media, Drop Shelf & System rings"
+                    desc="OLED matte-black notch with Media, Drop Shelf & System rings"
                     checked={config.notch.enabled}
                     onChange={(v) =>
                       saveConfig({
@@ -613,6 +695,40 @@ export const SettingsWindow: React.FC = () => {
                       })
                     }
                   />
+                  {divider}
+                  <div style={{ padding: "12px 14px" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 13,
+                        fontWeight: 600,
+                        marginBottom: 6,
+                      }}
+                    >
+                      <span>Dynamic Island Size Scale</span>
+                      <span style={{ color: "var(--text-secondary)" }}>
+                        {(config.notch.scale ?? 1.0).toFixed(2)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.8}
+                      max={1.35}
+                      step={0.05}
+                      value={config.notch.scale ?? 1.0}
+                      onChange={(e) =>
+                        saveConfig({
+                          ...config,
+                          notch: {
+                            ...config.notch,
+                            scale: Number(e.target.value),
+                          },
+                        })
+                      }
+                      style={{ width: "100%", accentColor: "var(--accent)" }}
+                    />
+                  </div>
                   {divider}
                   <ToggleRow
                     title="Live Audio Equalizer"

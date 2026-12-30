@@ -1,6 +1,6 @@
 [package]
 name = "yangitu"
-version = "1.0.0"
+version = "1.1.0"
 description = "Yangitu — macOS 26 Tahoe Liquid Glass desktop shell for Windows"
 authors = ["pockysman"]
 edition = "2021"

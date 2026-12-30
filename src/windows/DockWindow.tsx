@@ -91,10 +91,16 @@ export const DockWindow: React.FC = () => {
     };
   }, [config.dock.pinned_apps, config.dock.show_running_apps, runningApps]);
 
-  // Keep dock window width snug & generous for magnification headroom
+  // Dynamically fit dock window and auto-shrink icons when many apps are open
   useEffect(() => {
     api.resizeDockToFit(totalCount).catch(() => {});
-  }, [totalCount, config.dock.icon_size, config.dock.magnification]);
+  }, [
+    totalCount,
+    config.dock.icon_size,
+    config.dock.magnification,
+    config.dock.bottom_margin,
+    config.dock.hide_windows_taskbar,
+  ]);
 
   useEffect(() => {
     const closeMenu = () => setMenu(null);
@@ -102,8 +108,11 @@ export const DockWindow: React.FC = () => {
     return () => window.removeEventListener("click", closeMenu);
   }, []);
 
-  const baseSize = config.dock.icon_size || 48;
-  const maxMag = config.dock.magnification || 1.52;
+  const maxAvailW = Math.max(360, (ctx?.screen_w ?? 1536) - 24);
+  const fitIcon = Math.max(28, Math.min(72, (maxAvailW - 84) / Math.max(4, totalCount) - 10));
+  const baseSize = Math.min(Math.max(32, config.dock.icon_size || 48), fitIcon);
+  const maxMag = Math.max(1.0, Math.min(2.0, config.dock.magnification || 1.52));
+  const bottomMargin = Math.max(0, Math.min(36, config.dock.bottom_margin ?? 8));
 
   const getScale = (elId: string): number => {
     if (mouseX === null) return 1;
@@ -278,7 +287,7 @@ export const DockWindow: React.FC = () => {
         display: "flex",
         alignItems: "flex-end",
         justifyContent: "center",
-        paddingBottom: 6,
+        paddingBottom: bottomMargin,
         position: "relative",
       }}
       onMouseEnter={() => setHoverEdge(true)}

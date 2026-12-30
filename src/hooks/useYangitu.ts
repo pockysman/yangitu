@@ -3,15 +3,17 @@ import { api, onConfigUpdated, onStateTick } from "../api";
 import type { YangituConfig, StateTick, WindowContextInfo } from "../types";
 
 export const DEFAULT_CONFIG: YangituConfig = {
+  config_version: 2,
   theme: "liquid-glass",
   accent_color: "#0A84FF",
   blur_intensity: 28,
-  menubar_enabled: true,
+  menubar_enabled: false,
   menubar_transparent: true,
   dock: {
     enabled: true,
     icon_size: 48,
     magnification: 1.52,
+    bottom_margin: 8,
     auto_hide: false,
     hide_windows_taskbar: false,
     show_running_apps: true,
@@ -21,10 +23,11 @@ export const DEFAULT_CONFIG: YangituConfig = {
     enabled: true,
     always_visible: true,
     show_visualizer: true,
+    scale: 1.0,
     drop_shelf: [],
   },
   widgets: {
-    enabled: true,
+    enabled: false,
     show_clock: true,
     show_system: true,
     show_calendar: true,

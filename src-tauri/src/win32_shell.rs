@@ -95,9 +95,23 @@ pub fn apply_dwm_rounded_corners(_hwnd_val: isize) {}
 #[cfg(windows)]
 pub fn set_taskbar_hidden(hidden: bool) -> bool {
     use windows::core::w;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, ShowWindow, SW_HIDE, SW_SHOW,
+        EnumWindows, FindWindowW, GetClassNameW, ShowWindow, SW_HIDE, SW_SHOW,
     };
+
+    unsafe extern "system" fn enum_secondary(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut cls = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut cls);
+        if len > 0 {
+            let name = String::from_utf16_lossy(&cls[..len as usize]);
+            if name == "Shell_SecondaryTrayWnd" {
+                let cmd = if lparam.0 != 0 { SW_HIDE } else { SW_SHOW };
+                let _ = ShowWindow(hwnd, cmd);
+            }
+        }
+        BOOL(1)
+    }
 
     let cmd = if hidden { SW_HIDE } else { SW_SHOW };
     unsafe {
@@ -106,15 +120,31 @@ pub fn set_taskbar_hidden(hidden: bool) -> bool {
                 let _ = ShowWindow(hwnd, cmd);
             }
         }
-        if let Ok(hwnd2) = FindWindowW(w!("Shell_SecondaryTrayWnd"), None) {
-            if !hwnd2.is_invalid() {
-                let _ = ShowWindow(hwnd2, cmd);
-            }
-        }
+        let _ = EnumWindows(Some(enum_secondary), LPARAM(if hidden { 1 } else { 0 }));
     }
     TASKBAR_HIDDEN.store(hidden, Ordering::SeqCst);
     hidden
 }
+
+#[cfg(windows)]
+pub fn enforce_taskbar_hidden_if_needed(should_hide: bool) {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+
+    if !should_hide {
+        return;
+    }
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            if !hwnd.is_invalid() && IsWindowVisible(hwnd).as_bool() {
+                let _ = set_taskbar_hidden(true);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn enforce_taskbar_hidden_if_needed(_should_hide: bool) {}
 
 #[cfg(not(windows))]
 pub fn set_taskbar_hidden(hidden: bool) -> bool {

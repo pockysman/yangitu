@@ -428,6 +428,22 @@ export const ControlCenterWindow: React.FC = () => {
           </div>
 
           <button
+            onClick={() =>
+              saveConfig({
+                ...config,
+                dock: {
+                  ...config.dock,
+                  hide_windows_taskbar: !config.dock.hide_windows_taskbar,
+                },
+              })
+            }
+            className={`glass-pill-btn ${config.dock.hide_windows_taskbar ? "active" : ""}`}
+            style={{ justifyContent: "center", padding: "8px 12px", borderRadius: 13 }}
+          >
+            {config.dock.hide_windows_taskbar ? "Show Windows Taskbar" : "Hide Windows Taskbar"}
+          </button>
+
+          <button
             onClick={() => {
               api.hideWindowByLabel("control-center").catch(() => {});
               api.openSettingsTab("appearance");

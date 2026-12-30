@@ -33,10 +33,10 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use wallpaper::get_wallpaper_data_url;
 use win32_shell::{
-    apply_dwm_rounded_corners, configure_overlay_window, empty_recycle_bin, get_recycle_bin_info,
-    install_taskbar_panic_hook, is_foreground_fullscreen_or_maximized_near_bottom,
-    restore_taskbar_emergency, set_taskbar_hidden, shell_open, system_power_action,
-    RecycleBinInfo, TaskbarGuard,
+    apply_dwm_rounded_corners, configure_overlay_window, empty_recycle_bin,
+    enforce_taskbar_hidden_if_needed, get_recycle_bin_info, install_taskbar_panic_hook,
+    is_foreground_fullscreen_or_maximized_near_bottom, restore_taskbar_emergency,
+    set_taskbar_hidden, shell_open, system_power_action, RecycleBinInfo, TaskbarGuard,
 };
 
 pub struct AppState {
@@ -47,6 +47,8 @@ pub struct AppState {
     pub screen_h: Mutex<f64>,
     pub work_bottom: Mutex<f64>,
     pub notch_expanded: Mutex<bool>,
+    pub notch_has_media: Mutex<bool>,
+    pub last_dock_items: Mutex<usize>,
 }
 
 impl Default for StateTick {
@@ -172,14 +174,19 @@ fn compute_dock_geometry(
     sh: f64,
     work_bottom: f64,
     cfg: &YangituConfig,
-    running_count: usize,
+    total_items: usize,
 ) -> (f64, f64, f64, f64) {
-    let item_count = (cfg.dock.pinned_apps.len() + running_count + 2).max(4) as f64;
-    let slot = (cfg.dock.icon_size as f64) + 12.0;
-    let raw_w = item_count * slot + 88.0;
-    let w = raw_w.clamp(380.0, (sw - 32.0).max(380.0));
-    let h = ((cfg.dock.icon_size as f64) * cfg.dock.magnification.clamp(1.2, 2.0) as f64 + 46.0)
-        .clamp(108.0, 148.0);
+    let item_count = total_items.max(4) as f64;
+    let max_avail_w = (sw - 24.0).max(360.0);
+    // Dynamically shrink effective icon size when many apps are open so the Dock never overflows
+    let fit_icon = ((max_avail_w - 84.0) / item_count - 10.0).clamp(28.0, 72.0);
+    let eff_icon = (cfg.dock.icon_size as f64).clamp(32.0, 72.0).min(fit_icon);
+    let slot = eff_icon + 12.0;
+    let raw_w = item_count * slot + 96.0;
+    let w = raw_w.clamp(340.0, max_avail_w);
+    let margin = (cfg.dock.bottom_margin as f64).clamp(0.0, 36.0);
+    let h = (eff_icon * cfg.dock.magnification.clamp(1.0, 2.0) as f64 + 44.0 + margin)
+        .clamp(92.0, 176.0);
     let x = ((sw - w) / 2.0).max(0.0);
     let bottom_anchor = if cfg.dock.hide_windows_taskbar {
         sh
@@ -190,7 +197,45 @@ fn compute_dock_geometry(
     (x, y, w, h)
 }
 
-fn apply_config_side_effects(app: &AppHandle, cfg: &YangituConfig) {
+pub fn reposition_dock(app: &AppHandle, state: &AppState) {
+    let (sx, sy, sw, sh, wb) = primary_logical_size(app);
+    *state.screen_w.lock().unwrap() = sw;
+    *state.screen_h.lock().unwrap() = sh;
+    *state.work_bottom.lock().unwrap() = wb;
+    let cfg = state.config.lock().unwrap().clone();
+    let total = *state.last_dock_items.lock().unwrap();
+    let (dx, dy, dw, dh) = compute_dock_geometry(sw, sh, wb, &cfg, total);
+    if let Some(win) = app.get_webview_window("dock") {
+        let _ = win.set_size(LogicalSize::new(dw, dh));
+        let _ = win.set_position(LogicalPosition::new(sx + dx, sy + dy));
+    }
+}
+
+pub fn reposition_notch(app: &AppHandle, state: &AppState) {
+    let (sx, sy, sw, sh, _) = primary_logical_size(app);
+    *state.screen_w.lock().unwrap() = sw;
+    *state.screen_h.lock().unwrap() = sh;
+    let cfg = state.config.lock().unwrap().clone();
+    let scale = (cfg.notch.scale as f64).clamp(0.8, 1.35);
+    let expanded = *state.notch_expanded.lock().unwrap();
+    let has_media = *state.notch_has_media.lock().unwrap();
+    let (base_w, base_h) = if expanded {
+        (392.0, 178.0)
+    } else if has_media {
+        (232.0, 32.0)
+    } else {
+        (136.0, 30.0)
+    };
+    let w = (base_w * scale).min((sw - 24.0).max(120.0));
+    let h = (base_h * scale).min((sh * 0.4).max(30.0));
+    let x = sx + ((sw - w) / 2.0).max(0.0);
+    if let Some(win) = app.get_webview_window("notch") {
+        let _ = win.set_size(LogicalSize::new(w, h));
+        let _ = win.set_position(LogicalPosition::new(x, sy));
+    }
+}
+
+pub fn apply_config_side_effects(app: &AppHandle, cfg: &YangituConfig) {
     let _ = set_taskbar_hidden(cfg.dock.hide_windows_taskbar);
 
     if let Some(w) = app.get_webview_window("menubar") {
@@ -222,6 +267,10 @@ fn apply_config_side_effects(app: &AppHandle, cfg: &YangituConfig) {
             let _ = w.hide();
         }
     }
+
+    let state = app.state::<AppState>();
+    reposition_dock(app, &state);
+    reposition_notch(app, &state);
 
     let _ = app.emit("yangitu:config-updated", cfg.clone());
 }
@@ -373,16 +422,13 @@ fn resize_notch(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     expanded: bool,
+    has_media: Option<bool>,
 ) -> Result<(), String> {
-    let sw = *state.screen_w.lock().unwrap();
     *state.notch_expanded.lock().unwrap() = expanded;
-    if let Some(win) = app.get_webview_window("notch") {
-        let (w, h) = if expanded { (392.0, 178.0) } else { (228.0, 34.0) };
-        let x = ((sw - w) / 2.0).max(0.0);
-        let y = 0.0;
-        let _ = win.set_size(LogicalSize::new(w, h));
-        let _ = win.set_position(LogicalPosition::new(x, y));
+    if let Some(hm) = has_media {
+        *state.notch_has_media.lock().unwrap() = hm;
     }
+    reposition_notch(&app, &state);
     Ok(())
 }
 
@@ -463,22 +509,8 @@ fn resize_dock_to_fit(
     state: tauri::State<'_, AppState>,
     total_items: usize,
 ) -> Result<(), String> {
-    let sw = *state.screen_w.lock().unwrap();
-    let sh = *state.screen_h.lock().unwrap();
-    let wb = *state.work_bottom.lock().unwrap();
-    let cfg = state.config.lock().unwrap().clone();
-    let item_count = total_items.max(4) as f64;
-    let slot = (cfg.dock.icon_size as f64) + 12.0;
-    let w = (item_count * slot + 96.0).clamp(400.0, (sw - 24.0).max(400.0));
-    let h = ((cfg.dock.icon_size as f64) * cfg.dock.magnification.clamp(1.2, 2.0) as f64 + 50.0)
-        .clamp(112.0, 152.0);
-    let x = ((sw - w) / 2.0).max(0.0);
-    let bottom_anchor = if cfg.dock.hide_windows_taskbar { sh } else { wb.min(sh) };
-    let y = (bottom_anchor - h).max(0.0);
-    if let Some(win) = app.get_webview_window("dock") {
-        let _ = win.set_size(LogicalSize::new(w, h));
-        let _ = win.set_position(LogicalPosition::new(x, y));
-    }
+    *state.last_dock_items.lock().unwrap() = total_items.max(4);
+    reposition_dock(&app, &state);
     Ok(())
 }
 
@@ -666,9 +698,16 @@ fn spawn_state_publisher(
         loop {
             let foreground_app = get_foreground_app_name();
             let running_apps = list_running_apps();
-            let auto_hide = cfg_arc.lock().map(|c| c.dock.auto_hide).unwrap_or(false);
+            let (auto_hide, hide_tb) = cfg_arc
+                .lock()
+                .map(|c| (c.dock.auto_hide, c.dock.hide_windows_taskbar))
+                .unwrap_or((false, false));
             let dock_should_autohide =
                 auto_hide && is_foreground_fullscreen_or_maximized_near_bottom();
+
+            if tick_count % 3 == 0 && hide_tb {
+                enforce_taskbar_hidden_if_needed(true);
+            }
 
             if tick_count % 2 == 0 {
                 last_media = get_current_media();
@@ -732,6 +771,15 @@ pub fn run() {
             screen_h: Mutex::new(864.0),
             work_bottom: Mutex::new(816.0),
             notch_expanded: Mutex::new(false),
+            notch_has_media: Mutex::new(false),
+            last_dock_items: Mutex::new((cfg.dock.pinned_apps.len() + 4).max(6)),
+        })
+        .on_window_event(|window, event| {
+            // Minimize to tray instead of closing/quitting — only Tray "Quit Yangitu" exits
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -772,9 +820,10 @@ pub fn run() {
                 false,
             );
 
-            // 2. Dynamic Island / Notch (top center, morphs smoothly on hover)
-            let notch_w = 228.0;
-            let notch_h = 34.0;
+            // 2. Dynamic Island / Notch (top center, OLED matte black, dynamically scaled)
+            let notch_scale = (cur_cfg.notch.scale as f64).clamp(0.8, 1.35);
+            let notch_w = (136.0 * notch_scale).min((sw - 24.0).max(120.0));
+            let notch_h = (30.0 * notch_scale).min((sh * 0.4).max(30.0));
             let _ = build_shell_window(
                 &handle,
                 "notch",
@@ -790,8 +839,9 @@ pub fn run() {
                 false,
             );
 
-            // 3. Liquid Glass Dock (bottom center, generous magnification headroom)
-            let (dx, dy, dw, dh) = compute_dock_geometry(sw, sh, wb, &cur_cfg, 2);
+            // 3. Liquid Glass Dock (bottom center, dynamically sized)
+            let initial_items = (cur_cfg.dock.pinned_apps.len() + 4).max(6);
+            let (dx, dy, dw, dh) = compute_dock_geometry(sw, sh, wb, &cur_cfg, initial_items);
             let _ = build_shell_window(
                 &handle,
                 "dock",
@@ -825,9 +875,9 @@ pub fn run() {
                 false,
             );
 
-            // 5. Spotlight Search (centered overlay, hidden until Alt+Space)
-            let sp_w = 660.0;
-            let sp_h = 468.0;
+            // 5. Spotlight Search (centered overlay, dynamically bounded, hidden until Alt+Space)
+            let sp_w = 660.0f64.min(sw * 0.86);
+            let sp_h = 468.0f64.min(sh * 0.72);
             let _ = build_shell_window(
                 &handle,
                 "spotlight",
@@ -843,9 +893,9 @@ pub fn run() {
                 true,
             );
 
-            // 6. Control Center (top-right dropdown below Menu Bar, hidden until clicked)
-            let cc_w = 344.0;
-            let cc_h = 486.0;
+            // 6. Control Center (top-right dropdown, dynamically bounded, hidden until opened)
+            let cc_w = 344.0f64.min(sw * 0.8);
+            let cc_h = 520.0f64.min(sh * 0.78);
             let _ = build_shell_window(
                 &handle,
                 "control-center",
@@ -861,9 +911,9 @@ pub fn run() {
                 true,
             );
 
-            // 7. System Settings (centered macOS Tahoe 2-pane window, hidden until opened)
-            let st_w = 840.0;
-            let st_h = 580.0;
+            // 7. System Settings (centered macOS Tahoe 2-pane window, dynamically bounded)
+            let st_w = 840.0f64.min(sw * 0.88);
+            let st_h = 580.0f64.min(sh * 0.84);
             let _ = build_shell_window(
                 &handle,
                 "settings",
@@ -932,9 +982,16 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building yangitu")
-        .run(|_app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|_app, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                // Keep living in System Tray when windows close; only explicit app.exit(0) quits
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+            tauri::RunEvent::Exit => {
                 restore_taskbar_emergency();
             }
+            _ => {}
         });
 }

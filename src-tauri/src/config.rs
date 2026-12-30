@@ -27,6 +27,7 @@ pub struct DockConfig {
     pub enabled: bool,
     pub icon_size: u32,
     pub magnification: f32,
+    pub bottom_margin: u32,
     pub auto_hide: bool,
     pub hide_windows_taskbar: bool,
     pub show_running_apps: bool,
@@ -39,6 +40,7 @@ pub struct NotchConfig {
     pub enabled: bool,
     pub always_visible: bool,
     pub show_visualizer: bool,
+    pub scale: f32,
     pub drop_shelf: Vec<ShelfItem>,
 }
 
@@ -60,9 +62,15 @@ pub struct SpotlightConfig {
     pub clipboard_history_enabled: bool,
 }
 
+fn legacy_config_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct YangituConfig {
+    #[serde(default = "legacy_config_version")]
+    pub config_version: u32,
     pub theme: String, // "liquid-glass" | "frosted-dark" | "frosted-light" | "clear-tahoe"
     pub accent_color: String,
     pub blur_intensity: u32,
@@ -103,6 +111,7 @@ impl Default for DockConfig {
             enabled: true,
             icon_size: 48,
             magnification: 1.52,
+            bottom_margin: 8,
             auto_hide: false,
             hide_windows_taskbar: false, // Safety first: always false by default
             show_running_apps: true,
@@ -117,6 +126,7 @@ impl Default for NotchConfig {
             enabled: true,
             always_visible: true,
             show_visualizer: true,
+            scale: 1.0,
             drop_shelf: Vec::new(),
         }
     }
@@ -125,12 +135,12 @@ impl Default for NotchConfig {
 impl Default for WidgetsConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false, // Clean Mode default: no top-right widgets clutter
             show_clock: true,
             show_system: true,
             show_calendar: true,
             show_notes: true,
-            quick_notes: "Welcome to Yangitu (macOS 26 Tahoe)\n• Press Alt + Space for Spotlight\n• Scroll on Volume icon in Menu Bar\n• Hover the Notch for Media & Shelf".to_string(),
+            quick_notes: "Welcome to Yangitu (macOS 26 Tahoe)\n• Press Alt + Space for Spotlight\n• Right-click tray icon for Settings & Quit\n• Hover the Dynamic Island for Media & Shelf".to_string(),
         }
     }
 }
@@ -147,10 +157,11 @@ impl Default for SpotlightConfig {
 impl Default for YangituConfig {
     fn default() -> Self {
         Self {
+            config_version: 2,
             theme: "liquid-glass".to_string(),
             accent_color: "#0A84FF".to_string(),
             blur_intensity: 28,
-            menubar_enabled: true,
+            menubar_enabled: false, // Clean Mode default: no top-left/top-right menu clutter
             menubar_transparent: true,
             dock: DockConfig::default(),
             notch: NotchConfig::default(),
@@ -273,8 +284,20 @@ pub fn load_config() -> YangituConfig {
     let path = config_path();
     if let Ok(raw) = fs::read_to_string(&path) {
         if let Ok(mut cfg) = serde_json::from_str::<YangituConfig>(&raw) {
+            let mut changed = false;
             if cfg.dock.pinned_apps.is_empty() {
                 cfg.dock.pinned_apps = default_pinned_apps();
+                changed = true;
+            }
+            // Migrate v1 configs cleanly to v2 Clean Mode defaults
+            if cfg.config_version < 2 {
+                cfg.menubar_enabled = false;
+                cfg.widgets.enabled = false;
+                cfg.config_version = 2;
+                changed = true;
+            }
+            if changed {
+                let _ = save_config(&cfg);
             }
             return cfg;
         }
@@ -303,7 +326,10 @@ mod tests {
     #[test]
     fn default_config_safety_invariants() {
         let cfg = YangituConfig::default();
+        assert_eq!(cfg.config_version, 2);
         assert!(!cfg.dock.hide_windows_taskbar);
+        assert!(!cfg.menubar_enabled);
+        assert!(!cfg.widgets.enabled);
         assert_eq!(cfg.theme, "liquid-glass");
         assert!(cfg.dock.magnification >= 1.0);
         assert!(!cfg.dock.pinned_apps.is_empty());
@@ -314,11 +340,15 @@ mod tests {
         let mut cfg = YangituConfig::default();
         cfg.theme = "clear-tahoe".into();
         cfg.blur_intensity = 34;
+        cfg.dock.bottom_margin = 14;
+        cfg.notch.scale = 1.15;
         cfg.widgets.quick_notes = "Test note".into();
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: YangituConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.theme, "clear-tahoe");
         assert_eq!(back.blur_intensity, 34);
+        assert_eq!(back.dock.bottom_margin, 14);
+        assert!((back.notch.scale - 1.15).abs() < 0.001);
         assert_eq!(back.widgets.quick_notes, "Test note");
     }
 
@@ -326,7 +356,9 @@ mod tests {
     fn partial_json_uses_defaults() {
         let cfg: YangituConfig = serde_json::from_str(r#"{"theme":"frosted-light"}"#).unwrap();
         assert_eq!(cfg.theme, "frosted-light");
-        assert!(cfg.menubar_enabled);
+        assert!(!cfg.menubar_enabled);
+        assert!(!cfg.widgets.enabled);
         assert!(!cfg.dock.hide_windows_taskbar);
+        assert_eq!(cfg.config_version, 1);
     }
 }

@@ -48,7 +48,7 @@ const RingGauge: React.FC<{ value: number; label: string; color: string }> = ({
             cy="30"
             r={r}
             fill="none"
-            stroke="rgba(255,255,255,0.14)"
+            stroke="rgba(255,255,255,0.12)"
             strokeWidth="5"
           />
           <circle
@@ -73,20 +73,25 @@ const RingGauge: React.FC<{ value: number; label: string; color: string }> = ({
             justifyContent: "center",
             fontSize: 12.5,
             fontWeight: 700,
-            color: "#fff",
+            color: "#FFFFFF",
             fontVariantNumeric: "tabular-nums",
           }}
         >
           {clamped}%
         </div>
       </div>
-      <span style={{ fontSize: 10.5, color: "rgba(255,255,255,0.7)", fontWeight: 500 }}>
+      <span style={{ fontSize: 10.5, color: "rgba(255,255,255,0.62)", fontWeight: 500 }}>
         {label}
       </span>
     </div>
   );
 };
 
+/*
+  OLED True Matte Black Dynamic Island
+  Always #000000 with zero specular border, zero glow, and zero theme tint
+  so it blends invisibly into OLED displays across ALL themes.
+*/
 export const NotchWindow: React.FC = () => {
   const { config } = useYangituConfig();
   const tick = useStateTick();
@@ -96,8 +101,15 @@ export const NotchWindow: React.FC = () => {
   const leaveTimer = useRef<number | null>(null);
 
   const media = tick?.media;
+  const hasMedia = !!media?.has_session;
   const telemetry = tick?.telemetry;
   const shelf = config.notch.drop_shelf || [];
+  const scale = Math.max(0.8, Math.min(1.35, config.notch.scale || 1.0));
+
+  // Dynamically resize compact island width between idle (minimal) & playing media
+  useEffect(() => {
+    api.resizeNotch(expanded, hasMedia).catch(() => {});
+  }, [expanded, hasMedia, scale]);
 
   const expand = () => {
     if (leaveTimer.current) {
@@ -106,7 +118,7 @@ export const NotchWindow: React.FC = () => {
     }
     if (!expanded) {
       setExpanded(true);
-      api.resizeNotch(true).catch(() => {});
+      api.resizeNotch(true, hasMedia).catch(() => {});
     }
   };
 
@@ -114,7 +126,7 @@ export const NotchWindow: React.FC = () => {
     if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
     leaveTimer.current = window.setTimeout(() => {
       setExpanded(false);
-      api.resizeNotch(false).catch(() => {});
+      api.resizeNotch(false, hasMedia).catch(() => {});
     }, 260);
   };
 
@@ -143,125 +155,107 @@ export const NotchWindow: React.FC = () => {
       onMouseLeave={collapseSoon}
     >
       {!expanded ? (
-        /* Compact Dynamic Island Pill */
+        /* Compact Pure Matte-Black OLED Pill */
         <div
           onClick={expand}
           style={{
-            marginTop: 2,
-            height: 28,
-            minWidth: media?.has_session ? 210 : 148,
-            maxWidth: 224,
-            padding: "0 11px",
-            borderRadius: 999,
-            background: "rgba(8, 10, 14, 0.88)",
-            border: "1px solid rgba(255, 255, 255, 0.18)",
-            boxShadow:
-              "inset 0 1px 0.5px rgba(255,255,255,0.28), 0 6px 20px rgba(0,0,0,0.42)",
+            marginTop: 0,
+            height: Math.round(28 * scale),
+            width: Math.round((hasMedia ? 228 : 132) * scale),
+            padding: `0 ${Math.round(11 * scale)}px`,
+            borderRadius: "0 0 18px 18px",
+            background: "#000000",
+            border: "none",
+            boxShadow: "none",
             display: "flex",
             alignItems: "center",
-            justifyContent: "space-between",
+            justifyContent: hasMedia ? "space-between" : "center",
             gap: 8,
             cursor: "pointer",
-            color: "#fff",
-            transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)",
+            color: "#FFFFFF",
           }}
         >
-          {media?.has_session ? (
+          {hasMedia ? (
             <>
-              {media.thumbnail_data_url ? (
+              {media?.thumbnail_data_url ? (
                 <img
                   src={media.thumbnail_data_url}
                   alt=""
-                  style={{ width: 18, height: 18, borderRadius: 5, objectFit: "cover" }}
+                  style={{
+                    width: Math.round(17 * scale),
+                    height: Math.round(17 * scale),
+                    borderRadius: 4,
+                    objectFit: "cover",
+                  }}
                 />
               ) : (
-                <Music2 size={13} color="#7be0ff" />
+                <Music2 size={Math.round(12 * scale)} color="rgba(255,255,255,0.65)" />
               )}
               <span
                 style={{
-                  fontSize: 11,
-                  fontWeight: 600,
+                  fontSize: 11 * scale,
+                  fontWeight: 500,
+                  color: "rgba(255,255,255,0.88)",
                   overflow: "hidden",
                   whiteSpace: "nowrap",
                   textOverflow: "ellipsis",
                   flex: 1,
                 }}
               >
-                {media.title || "Playing"}
+                {media?.title || "Playing"}
               </span>
               {config.notch.show_visualizer && (
-                <div className={`eq-bars ${media.is_playing ? "" : "paused"}`}>
+                <div className={`eq-bars ${media?.is_playing ? "" : "paused"}`}>
                   <span /><span /><span /><span /><span />
                 </div>
               )}
             </>
           ) : (
-            <>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <div
                 style={{
-                  width: 8,
-                  height: 8,
+                  width: Math.round(8 * scale),
+                  height: Math.round(8 * scale),
                   borderRadius: 99,
-                  background: "radial-gradient(circle at 35% 35%, #2b3f66, #05070a)",
-                  border: "1px solid rgba(255,255,255,0.2)",
+                  background: "#090909",
                 }}
               />
               <span
                 style={{
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  color: "rgba(255,255,255,0.78)",
+                  fontSize: 10.2 * scale,
+                  fontWeight: 500,
+                  color: "rgba(255,255,255,0.42)",
                   fontVariantNumeric: "tabular-nums",
-                  letterSpacing: "0.01em",
+                  letterSpacing: "0.02em",
                 }}
               >
-                CPU {Math.round(telemetry?.cpu_percent ?? 0)}%
+                {Math.round(telemetry?.cpu_percent ?? 0)}%
               </span>
-              <span
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: 99,
-                  background: "#30D158",
-                  boxShadow: "0 0 8px rgba(48,209,88,0.8)",
-                }}
-              />
-            </>
+            </div>
           )}
         </div>
       ) : (
-        /* Expanded Liquid Glass Dynamic Island */
+        /* Expanded Pure Matte-Black OLED Island */
         <div
           className="anim-island-in"
           style={{
-            marginTop: 4,
-            width: 382,
-            height: 168,
-            borderRadius: 26,
-            padding: 13,
-            background: "rgba(10, 12, 18, 0.9)",
-            border: "1px solid rgba(255, 255, 255, 0.22)",
-            boxShadow:
-              "inset 0 1px 0.5px rgba(255,255,255,0.34), inset 0 -1px 0.5px rgba(255,255,255,0.1), 0 22px 52px rgba(0,0,0,0.58)",
+            marginTop: 0,
+            width: Math.round(388 * scale),
+            height: Math.round(174 * scale),
+            borderRadius: "0 0 26px 26px",
+            padding: Math.round(13 * scale),
+            background: "#000000",
+            border: "1px solid rgba(255, 255, 255, 0.05)",
+            borderTop: "none",
+            boxShadow: "none",
             display: "flex",
             flexDirection: "column",
             gap: 10,
-            color: "#fff",
+            color: "#FFFFFF",
             position: "relative",
             overflow: "hidden",
           }}
         >
-          {/* Ambient glow from album art or Tahoe cyan */}
-          <div
-            style={{
-              position: "absolute",
-              inset: -20,
-              pointerEvents: "none",
-              background:
-                "radial-gradient(60% 70% at 18% 30%, rgba(10,132,255,0.24), transparent 70%), radial-gradient(50% 60% at 88% 20%, rgba(123,224,255,0.16), transparent 70%)",
-            }}
-          />
-
           {/* Top tab switcher */}
           <div
             style={{
@@ -278,7 +272,7 @@ export const NotchWindow: React.FC = () => {
                 gap: 4,
                 padding: 2,
                 borderRadius: 999,
-                background: "rgba(255,255,255,0.08)",
+                background: "rgba(255,255,255,0.07)",
               }}
             >
               {(
@@ -296,8 +290,8 @@ export const NotchWindow: React.FC = () => {
                     fontWeight: 600,
                     padding: "3px 10px",
                     borderRadius: 999,
-                    background: tab === id ? "rgba(255,255,255,0.2)" : "transparent",
-                    color: tab === id ? "#fff" : "rgba(255,255,255,0.6)",
+                    background: tab === id ? "rgba(255,255,255,0.16)" : "transparent",
+                    color: tab === id ? "#FFFFFF" : "rgba(255,255,255,0.52)",
                     transition: "all 0.16s ease",
                   }}
                 >
@@ -308,17 +302,17 @@ export const NotchWindow: React.FC = () => {
             <button
               onClick={() => {
                 setExpanded(false);
-                api.resizeNotch(false).catch(() => {});
+                api.resizeNotch(false, hasMedia).catch(() => {});
               }}
               style={{
                 width: 22,
                 height: 22,
                 borderRadius: 99,
-                background: "rgba(255,255,255,0.1)",
+                background: "rgba(255,255,255,0.08)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                color: "rgba(255,255,255,0.7)",
+                color: "rgba(255,255,255,0.62)",
               }}
             >
               <X size={12} />
@@ -339,16 +333,15 @@ export const NotchWindow: React.FC = () => {
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                   <div
                     style={{
-                      width: 58,
-                      height: 58,
-                      borderRadius: 14,
-                      background: "linear-gradient(135deg, #0A84FF, #5E5CE6)",
+                      width: 56,
+                      height: 56,
+                      borderRadius: 13,
+                      background: "#111111",
                       overflow: "hidden",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
                       flexShrink: 0,
-                      boxShadow: "0 8px 20px rgba(0,0,0,0.36)",
                     }}
                   >
                     {media?.thumbnail_data_url ? (
@@ -358,14 +351,15 @@ export const NotchWindow: React.FC = () => {
                         style={{ width: "100%", height: "100%", objectFit: "cover" }}
                       />
                     ) : (
-                      <Music2 size={24} color="#fff" />
+                      <Music2 size={22} color="rgba(255,255,255,0.55)" />
                     )}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div
                       style={{
                         fontSize: 13.5,
-                        fontWeight: 700,
+                        fontWeight: 600,
+                        color: "#FFFFFF",
                         overflow: "hidden",
                         whiteSpace: "nowrap",
                         textOverflow: "ellipsis",
@@ -376,7 +370,7 @@ export const NotchWindow: React.FC = () => {
                     <div
                       style={{
                         fontSize: 11.5,
-                        color: "rgba(255,255,255,0.62)",
+                        color: "rgba(255,255,255,0.55)",
                         overflow: "hidden",
                         whiteSpace: "nowrap",
                         textOverflow: "ellipsis",
@@ -397,15 +391,15 @@ export const NotchWindow: React.FC = () => {
 
                 {/* Progress + Transport */}
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <span style={{ fontSize: 10, color: "rgba(255,255,255,0.5)", width: 28 }}>
+                  <span style={{ fontSize: 10, color: "rgba(255,255,255,0.45)", width: 28 }}>
                     {formatTime(media?.position_secs ?? 0)}
                   </span>
                   <div
                     style={{
                       flex: 1,
-                      height: 4,
+                      height: 3.5,
                       borderRadius: 99,
-                      background: "rgba(255,255,255,0.18)",
+                      background: "rgba(255,255,255,0.14)",
                       overflow: "hidden",
                     }}
                   >
@@ -414,18 +408,18 @@ export const NotchWindow: React.FC = () => {
                         height: "100%",
                         width: `${progress}%`,
                         borderRadius: 99,
-                        background: "linear-gradient(90deg, #7be0ff, #0a84ff)",
+                        background: "rgba(255,255,255,0.85)",
                         transition: "width 0.4s linear",
                       }}
                     />
                   </div>
-                  <span style={{ fontSize: 10, color: "rgba(255,255,255,0.5)", width: 28, textAlign: "right" }}>
+                  <span style={{ fontSize: 10, color: "rgba(255,255,255,0.45)", width: 28, textAlign: "right" }}>
                     {formatTime(media?.duration_secs ?? 0)}
                   </span>
                   <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                     <button
                       onClick={() => api.triggerMedia("prev").catch(() => {})}
-                      style={{ padding: 5, borderRadius: 99, color: "#fff" }}
+                      style={{ padding: 5, borderRadius: 99, color: "#FFFFFF" }}
                       title="Previous"
                     >
                       <SkipBack size={15} fill="currentColor" />
@@ -436,11 +430,11 @@ export const NotchWindow: React.FC = () => {
                         width: 30,
                         height: 30,
                         borderRadius: 99,
-                        background: "rgba(255,255,255,0.2)",
+                        background: "rgba(255,255,255,0.12)",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
-                        color: "#fff",
+                        color: "#FFFFFF",
                       }}
                       title="Play / Pause"
                     >
@@ -452,7 +446,7 @@ export const NotchWindow: React.FC = () => {
                     </button>
                     <button
                       onClick={() => api.triggerMedia("next").catch(() => {})}
-                      style={{ padding: 5, borderRadius: 99, color: "#fff" }}
+                      style={{ padding: 5, borderRadius: 99, color: "#FFFFFF" }}
                       title="Next"
                     >
                       <SkipForward size={15} fill="currentColor" />
@@ -480,9 +474,9 @@ export const NotchWindow: React.FC = () => {
                       fontSize: 11.5,
                       padding: "5px 10px",
                       borderRadius: 10,
-                      background: "rgba(255,255,255,0.1)",
-                      border: "1px solid rgba(255,255,255,0.14)",
-                      color: "#fff",
+                      background: "#121212",
+                      border: "1px solid rgba(255,255,255,0.1)",
+                      color: "#FFFFFF",
                     }}
                   />
                   <button
@@ -495,12 +489,13 @@ export const NotchWindow: React.FC = () => {
                     style={{
                       padding: "0 10px",
                       borderRadius: 10,
-                      background: "rgba(10,132,255,0.85)",
+                      background: "rgba(255,255,255,0.14)",
                       fontSize: 11,
                       fontWeight: 600,
                       display: "flex",
                       alignItems: "center",
                       gap: 4,
+                      color: "#FFFFFF",
                     }}
                   >
                     <Upload size={12} /> Add
@@ -511,7 +506,7 @@ export const NotchWindow: React.FC = () => {
                       style={{
                         padding: "0 8px",
                         borderRadius: 10,
-                        background: "rgba(255,69,58,0.22)",
+                        background: "rgba(255,69,58,0.18)",
                         color: "#ff857e",
                       }}
                       title="Clear Shelf"
@@ -530,12 +525,12 @@ export const NotchWindow: React.FC = () => {
                         alignItems: "center",
                         justifyContent: "center",
                         fontSize: 11.5,
-                        color: "rgba(255,255,255,0.5)",
-                        border: "1px dashed rgba(255,255,255,0.18)",
+                        color: "rgba(255,255,255,0.4)",
+                        border: "1px dashed rgba(255,255,255,0.12)",
                         borderRadius: 12,
                       }}
                     >
-                      Drop or paste file paths here for quick access
+                      Paste file paths here for quick access
                     </div>
                   ) : (
                     shelf.map((it) => (
@@ -547,30 +542,30 @@ export const NotchWindow: React.FC = () => {
                           gap: 8,
                           padding: "5px 8px",
                           borderRadius: 10,
-                          background: "rgba(255,255,255,0.08)",
+                          background: "#121212",
                           fontSize: 11.5,
                         }}
                       >
-                        <File size={13} color="#7be0ff" />
+                        <File size={13} color="rgba(255,255,255,0.75)" />
                         <span
                           style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                         >
                           {it.name}
                         </span>
-                        <span style={{ fontSize: 10, color: "rgba(255,255,255,0.45)" }}>
+                        <span style={{ fontSize: 10, color: "rgba(255,255,255,0.4)" }}>
                           {formatBytes(it.size_bytes)}
                         </span>
                         <button
                           onClick={() => api.launchApp(it.path)}
                           title="Open"
-                          style={{ color: "#7be0ff" }}
+                          style={{ color: "rgba(255,255,255,0.8)" }}
                         >
                           <FolderOpen size={13} />
                         </button>
                         <button
                           onClick={() => api.removeShelfItem(it.id)}
                           title="Remove"
-                          style={{ color: "rgba(255,255,255,0.5)" }}
+                          style={{ color: "rgba(255,255,255,0.45)" }}
                         >
                           <X size={12} />
                         </button>
@@ -603,14 +598,20 @@ export const NotchWindow: React.FC = () => {
                   color="#30D158"
                 />
                 <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, color: "rgba(255,255,255,0.78)" }}>
-                    <Cpu size={13} color="#0A84FF" />
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, color: "rgba(255,255,255,0.72)" }}>
+                    <Cpu size={13} color="rgba(255,255,255,0.75)" />
                     <span>{(telemetry?.mem_used_gb ?? 0).toFixed(1)} / {(telemetry?.mem_total_gb ?? 0).toFixed(0)} GB</span>
                   </div>
                   <button
                     onClick={() => api.runSystemAction("open_task_manager")}
-                    className="glass-pill-btn"
-                    style={{ fontSize: 10.5, padding: "4px 10px" }}
+                    style={{
+                      fontSize: 10.5,
+                      padding: "4px 10px",
+                      borderRadius: 99,
+                      background: "rgba(255,255,255,0.1)",
+                      color: "#FFFFFF",
+                      fontWeight: 500,
+                    }}
                   >
                     Activity Monitor
                   </button>

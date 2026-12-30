@@ -23,6 +23,7 @@ export interface DockConfig {
   enabled: boolean;
   icon_size: number;
   magnification: number;
+  bottom_margin: number;
   auto_hide: boolean;
   hide_windows_taskbar: boolean;
   show_running_apps: boolean;
@@ -33,6 +34,7 @@ export interface NotchConfig {
   enabled: boolean;
   always_visible: boolean;
   show_visualizer: boolean;
+  scale: number;
   drop_shelf: ShelfItem[];
 }
 
@@ -51,6 +53,7 @@ export interface SpotlightConfig {
 }
 
 export interface YangituConfig {
+  config_version: number;
   theme: ThemeId;
   accent_color: string;
   blur_intensity: number;

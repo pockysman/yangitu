@@ -30,8 +30,8 @@ export const api = {
     invoke<YangituConfig>("pin_app_to_dock", { name, path, args }),
   unpinAppFromDock: (path: string) =>
     invoke<YangituConfig>("unpin_app_from_dock", { path }),
-  resizeNotch: (expanded: boolean) =>
-    invoke<void>("resize_notch", { expanded }),
+  resizeNotch: (expanded: boolean, hasMedia?: boolean) =>
+    invoke<void>("resize_notch", { expanded, hasMedia }),
   addShelfItems: (paths: string[]) =>
     invoke<YangituConfig>("add_shelf_items", { paths }),
   removeShelfItem: (id: string) =>
