@@ -10,7 +10,8 @@ import {
 import { api, onSpotlightCategory } from "../api";
 import { AppIcon } from "../components/AppIcon";
 import { GlassSurface } from "../components/GlassSurface";
-import { useYangituConfig, useWindowContext } from "../hooks/useYangitu";
+import { useYangituConfig, useStateTick, useWindowContext } from "../hooks/useYangitu";
+import { tr } from "../i18n";
 import type { SpotlightResult } from "../types";
 
 const CATEGORIES: { id: string; label: string; hint: string }[] = [
@@ -22,8 +23,10 @@ const CATEGORIES: { id: string; label: string; hint: string }[] = [
 ];
 
 export const SpotlightWindow: React.FC = () => {
-  const { config } = useYangituConfig();
   const ctx = useWindowContext();
+  const tick = useStateTick();
+  const { config } = useYangituConfig(tick?.dominant_rgb ?? ctx?.dominant_rgb);
+  const lang = config.language || "en";
   const inputRef = useRef<HTMLInputElement>(null);
 
   const [query, setQuery] = useState("");
@@ -31,16 +34,19 @@ export const SpotlightWindow: React.FC = () => {
   const [results, setResults] = useState<SpotlightResult[]>([]);
   const [selected, setSelected] = useState(0);
   const [copiedBanner, setCopiedBanner] = useState<string | null>(null);
+  const [closing, setClosing] = useState(false);
 
   useEffect(() => {
     inputRef.current?.focus();
     const unlistenP = onSpotlightCategory((cat) => {
+      setClosing(false);
       setCategory(cat);
       setQuery("");
       setSelected(0);
       setTimeout(() => inputRef.current?.focus(), 40);
     });
     const onFocus = () => {
+      setClosing(false);
       setTimeout(() => inputRef.current?.focus(), 25);
     };
     window.addEventListener("focus", onFocus);
@@ -69,7 +75,12 @@ export const SpotlightWindow: React.FC = () => {
   }, [query, category]);
 
   const hide = () => {
-    api.hideWindowByLabel("spotlight").catch(() => {});
+    if (closing) return;
+    setClosing(true);
+    window.setTimeout(() => {
+      api.hideWindowByLabel("spotlight").catch(() => {});
+      setClosing(false);
+    }, 155);
   };
 
   const execute = async (item: SpotlightResult | undefined) => {
@@ -162,10 +173,11 @@ export const SpotlightWindow: React.FC = () => {
 
   return (
     <div
+      className={closing ? "anim-win-close" : "anim-pop-in"}
       style={{
         width: "100%",
         height: "100%",
-        padding: 4,
+        padding: 0,
       }}
       onKeyDown={onKeyDown}
     >
@@ -173,7 +185,12 @@ export const SpotlightWindow: React.FC = () => {
         ctx={ctx}
         elevated
         borderRadius={24}
-        style={{ width: "100%", height: "100%" }}
+        style={{
+          width: "100%",
+          height: "100%",
+          boxShadow:
+            "inset 0 1px 0.5px var(--glass-border-top), inset 0 -1px 0.5px var(--glass-border-bottom), inset 1px 0 0.5px rgba(255,255,255,0.18), inset -1px 0 0.5px rgba(255,255,255,0.12)",
+        }}
       >
         <div
           style={{
@@ -198,7 +215,7 @@ export const SpotlightWindow: React.FC = () => {
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Spotlight Search — apps, files, math, units, actions…"
+              placeholder={tr(lang, "sp.placeholder")}
               autoFocus
               style={{
                 flex: 1,

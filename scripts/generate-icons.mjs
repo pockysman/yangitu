@@ -1,4 +1,4 @@
-// Pure Node generator for macOS 26 Tahoe Liquid Glass Yangitu icons (PNG + ICO).
+// Pure Node generator for Apple-style macOS 26 Tahoe Liquid Glass Yangitu app icon (PNG + ICO).
 // Zero external dependencies.
 import fs from "node:fs";
 import path from "node:path";
@@ -7,20 +7,15 @@ import zlib from "node:zlib";
 const outDir = path.resolve("src-tauri/icons");
 fs.mkdirSync(outDir, { recursive: true });
 
-// CRC32 helper for PNG chunks
 const crcTable = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
   let c = n;
-  for (let k = 0; k < 8; k++) {
-    c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  }
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
   crcTable[n] = c >>> 0;
 }
 function crc32(buf) {
   let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
+  for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 function chunk(type, data) {
@@ -36,110 +31,89 @@ function encodePNG(width, height, rgba) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   const stride = width * 4;
   const raw = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = 0; // filter None
     rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   }
-  const idat = zlib.deflateSync(raw, { level: 9 });
   return Buffer.concat([
     signature,
     chunk("IHDR", ihdr),
-    chunk("IDAT", idat),
+    chunk("IDAT", zlib.deflateSync(raw, { level: 9 })),
     chunk("IEND", Buffer.alloc(0)),
   ]);
 }
-
 function clamp(v, min = 0, max = 1) {
   return Math.max(min, Math.min(max, v));
 }
-function smoothstep(edge0, edge1, x) {
-  const t = clamp((x - edge0) / (edge1 - edge0));
+function smoothstep(e0, e1, x) {
+  const t = clamp((x - e0) / (e1 - e0));
   return t * t * (3 - 2 * t);
 }
-
-// macOS squircle signed distance approximation (superellipse p = 4.6)
-function squircleSDF(px, py, halfSize) {
-  const x = Math.abs(px) / halfSize;
-  const y = Math.abs(py) / halfSize;
-  const p = 4.6;
-  const d = Math.pow(Math.pow(x, p) + Math.pow(y, p), 1 / p);
-  return (d - 1) * halfSize;
+function squircleSDF(px, py, half) {
+  const x = Math.abs(px) / half;
+  const y = Math.abs(py) / half;
+  const p = 4.9;
+  return (Math.pow(Math.pow(x, p) + Math.pow(y, p), 1 / p) - 1) * half;
 }
 
+// Apple-style metallic-beveled Tahoe Liquid Glass squircle icon
 function renderIcon(size) {
   const buf = Buffer.alloc(size * size * 4);
   const cx = (size - 1) / 2;
   const cy = (size - 1) / 2;
-  const half = size * 0.44;
+  const outer = size * 0.445;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const px = x - cx;
       const py = y - cy;
-      const nx = px / half; // -1..1
-      const ny = py / half;
+      const nx = px / outer;
+      const ny = py / outer;
+      const d = squircleSDF(px, py, outer);
+      const aa = 1 - smoothstep(-0.85, 0.85, d);
+      if (aa <= 0.001) continue;
 
-      const dist = squircleSDF(px, py, half);
-      const aa = 1.0 - smoothstep(-0.9, 0.9, dist);
-      if (aa <= 0.001) {
-        continue;
-      }
+      // Subtle Apple anodized blue-silver liquid base
+      const vGrad = clamp((ny + 1) * 0.5);
+      let r = 20 + 18 * (1 - vGrad);
+      let g = 112 + 86 * (1 - vGrad);
+      let b = 238 + 14 * (1 - vGrad);
 
-      // Tahoe aurora glass base gradient
-      const tDiag = clamp((nx + ny) * 0.5 + 0.5);
-      const tRad = clamp(Math.hypot(nx + 0.25, ny + 0.35));
+      // Deep Tahoe ocean bottom half
+      const deep = smoothstep(0.1, 0.95, ny);
+      r = r * (1 - deep * 0.55) + 10 * (deep * 0.55);
+      g = g * (1 - deep * 0.5) + 52 * (deep * 0.5);
+      b = b * (1 - deep * 0.35) + 148 * (deep * 0.35);
 
-      let r = 14 + 44 * (1 - tDiag) + 120 * Math.pow(1 - tRad, 2.2) * 0.45;
-      let g = 108 + 115 * (1 - tDiag) + 60 * Math.pow(1 - tRad, 2.0) * 0.5;
-      let b = 235 + 20 * (1 - tDiag);
+      // Layered Apple Tahoe cyan/aqua top aurora
+      const aqua = Math.exp(-Math.pow(nx + 0.15, 2) * 1.9 - Math.pow(ny + 0.52, 2) * 2.2);
+      r += aqua * 48;
+      g += aqua * 110;
+      b += aqua * 68;
 
-      // Warm magenta-violet liquid caustic bottom-right
-      const c2 = Math.exp(-Math.pow(nx - 0.45, 2) * 2.2 - Math.pow(ny - 0.48, 2) * 2.0);
-      r += c2 * 135;
-      g += c2 * 15;
-      b += c2 * 85;
+      // Subtle inner frosted pill (evoking Dock + Island)
+      const islandD = Math.hypot((nx * 1.0) / 0.36, (ny + 0.42) / 0.095) - 1;
+      const islandA = 1 - smoothstep(-0.18, 0.18, islandD);
+      r = r * (1 - islandA * 0.94) + 10 * (islandA * 0.94);
+      g = g * (1 - islandA * 0.94) + 10 * (islandA * 0.94);
+      b = b * (1 - islandA * 0.94) + 12 * (islandA * 0.94);
 
-      // Cyan liquid caustic top-right
-      const c3 = Math.exp(-Math.pow(nx - 0.38, 2) * 2.8 - Math.pow(ny + 0.42, 2) * 2.5);
-      r += c3 * 20;
-      g += c3 * 125;
-      b += c3 * 110;
+      // Translucent bottom glass dock shelf inside icon
+      const dx = Math.abs(nx) - 0.54;
+      const dy = Math.abs(ny - 0.42) - 0.12;
+      const dockD = Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - 0.1;
+      const dockA = (1 - smoothstep(-0.08, 0.08, dockD)) * 0.72;
+      r = r * (1 - dockA) + 245 * dockA;
+      g = g * (1 - dockA) + 250 * dockA;
+      b = b * (1 - dockA) + 255 * dockA;
 
-      // Inner luminous Tahoe orb / liquid glass lens (4-point soft sparkle ring)
-      const rad = Math.hypot(nx, ny);
-      const ring = Math.exp(-Math.pow((rad - 0.43) / 0.11, 2));
-      r += ring * 78;
-      g += ring * 88;
-      b += ring * 98;
-
-      // Specular glass crescent at top-left
-      const topGloss = smoothstep(0.0, -0.85, ny) * smoothstep(0.9, 0.2, Math.abs(nx));
-      const spec = topGloss * 0.34;
-      r = r * (1 - spec) + 255 * spec;
-      g = g * (1 - spec) + 255 * spec;
-      b = b * (1 - spec) + 255 * spec;
-
-      // Inner 4-pointed star / Yangitu spark
-      const sx = Math.abs(nx);
-      const sy = Math.abs(ny);
-      const star =
-        smoothstep(0.32, 0.0, Math.pow(sx, 0.55) + Math.pow(sy, 0.55)) * 0.95;
-      r = r * (1 - star) + 255 * star;
-      g = g * (1 - star) + 255 * star;
-      b = b * (1 - star) + 255 * star;
-
-      // Glass rim bevel highlight
-      const rim = Math.exp(-Math.pow((dist + 1.2) / (size * 0.025 + 0.8), 2));
-      const rimDir = clamp((-ny * 0.65 - nx * 0.35) * 0.5 + 0.55);
-      const rimAmt = rim * (0.28 + 0.48 * rimDir);
+      // Crisp specular top edge arc & silver rim bevel
+      const rim = Math.exp(-Math.pow((d + size * 0.018) / (size * 0.02 + 0.6), 2));
+      const rimLight = clamp((-ny * 0.8 + 0.45));
+      const rimAmt = rim * (0.26 + 0.58 * rimLight);
       r = r * (1 - rimAmt) + 255 * rimAmt;
       g = g * (1 - rimAmt) + 255 * rimAmt;
       b = b * (1 - rimAmt) + 255 * rimAmt;
@@ -154,29 +128,23 @@ function renderIcon(size) {
   return encodePNG(size, size, buf);
 }
 
-function encodeICO(pngEntries) {
-  const count = pngEntries.length;
+function encodeICO(entries) {
   const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // icon
-  header.writeUInt16LE(count, 4);
-
-  const dir = Buffer.alloc(16 * count);
-  let offset = 6 + 16 * count;
-  for (let i = 0; i < count; i++) {
-    const { size, png } = pngEntries[i];
-    const base = i * 16;
-    dir[base] = size >= 256 ? 0 : size;
-    dir[base + 1] = size >= 256 ? 0 : size;
-    dir[base + 2] = 0;
-    dir[base + 3] = 0;
-    dir.writeUInt16LE(1, base + 4); // planes
-    dir.writeUInt16LE(32, base + 6); // bpp
-    dir.writeUInt32LE(png.length, base + 8);
-    dir.writeUInt32LE(offset, base + 12);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(entries.length, 4);
+  const dir = Buffer.alloc(16 * entries.length);
+  let offset = 6 + 16 * entries.length;
+  entries.forEach(({ size, png }, i) => {
+    const b = i * 16;
+    dir[b] = size >= 256 ? 0 : size;
+    dir[b + 1] = size >= 256 ? 0 : size;
+    dir.writeUInt16LE(1, b + 4);
+    dir.writeUInt16LE(32, b + 6);
+    dir.writeUInt32LE(png.length, b + 8);
+    dir.writeUInt32LE(offset, b + 12);
     offset += png.length;
-  }
-  return Buffer.concat([header, dir, ...pngEntries.map((e) => e.png)]);
+  });
+  return Buffer.concat([header, dir, ...entries.map((e) => e.png)]);
 }
 
 const p16 = renderIcon(16);
@@ -201,5 +169,4 @@ fs.writeFileSync(
     { size: 256, png: p256 },
   ])
 );
-
-console.log("Generated Yangitu icons in", outDir);
+console.log("Generated Apple-style Yangitu icons in", outDir);

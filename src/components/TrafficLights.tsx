@@ -11,26 +11,33 @@ export const TrafficLights: React.FC<TrafficLightsProps> = ({
   onMinimize,
   onMaximize,
 }) => {
+  const wrap = (fn?: () => void) => (e: React.MouseEvent) => {
+    e.stopPropagation();
+    fn?.();
+  };
   return (
-    <div className="traffic-lights">
+    <div className="traffic-lights" onMouseDown={(e) => e.stopPropagation()}>
       <button
+        type="button"
         className="traffic-btn close"
         title="Close"
-        onClick={onClose}
+        onClick={wrap(onClose)}
       >
         ×
       </button>
       <button
+        type="button"
         className="traffic-btn minimize"
         title="Minimize"
-        onClick={onMinimize}
+        onClick={wrap(onMinimize)}
       >
         –
       </button>
       <button
+        type="button"
         className="traffic-btn maximize"
         title="Zoom"
-        onClick={onMaximize}
+        onClick={wrap(onMaximize)}
       >
         +
       </button>

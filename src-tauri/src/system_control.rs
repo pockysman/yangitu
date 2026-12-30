@@ -1,8 +1,17 @@
 use serde::Serialize;
 use std::sync::Mutex;
-use sysinfo::{Disks, System};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 
 static SYSINFO_STATE: Mutex<Option<System>> = Mutex::new(None);
+static DISKS_STATE: Mutex<Option<Disks>> = Mutex::new(None);
+
+fn low_mem_system() -> System {
+    System::new_with_specifics(
+        RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::everything())
+            .with_memory(MemoryRefreshKind::everything()),
+    )
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AudioState {
@@ -22,6 +31,7 @@ pub struct BatteryState {
     pub has_battery: bool,
     pub percent: u8,
     pub is_charging: bool,
+    pub energy_saver: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,7 +61,7 @@ pub struct AboutPcInfo {
 pub fn get_telemetry() -> SystemTelemetry {
     let (cpu_percent, mem_used_gb, mem_total_gb, mem_percent) = {
         let mut guard = SYSINFO_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let sys = guard.get_or_insert_with(System::new_all);
+        let sys = guard.get_or_insert_with(low_mem_system);
         sys.refresh_cpu_usage();
         sys.refresh_memory();
         let cpu = sys.global_cpu_usage().clamp(0.0, 100.0);
@@ -61,20 +71,25 @@ pub fn get_telemetry() -> SystemTelemetry {
         (cpu, used as f32, total as f32, pct as f32)
     };
 
-    let disks = Disks::new_with_refreshed_list();
-    let (mut disk_used_gb, mut disk_total_gb) = (0.0f64, 0.0f64);
-    for d in disks.list() {
-        let mount = d.mount_point().to_string_lossy().to_lowercase();
-        if mount.starts_with("c:") || disk_total_gb == 0.0 {
-            let total = (d.total_space() as f64) / (1024.0 * 1024.0 * 1024.0);
-            let avail = (d.available_space() as f64) / (1024.0 * 1024.0 * 1024.0);
-            disk_total_gb = total;
-            disk_used_gb = (total - avail).max(0.0);
-            if mount.starts_with("c:") {
-                break;
+    let (disk_used_gb, disk_total_gb) = {
+        let mut dguard = DISKS_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let disks = dguard.get_or_insert_with(Disks::new_with_refreshed_list);
+        disks.refresh(false);
+        let (mut used, mut total) = (0.0f64, 0.0f64);
+        for d in disks.list() {
+            let mount = d.mount_point().to_string_lossy().to_lowercase();
+            if mount.starts_with("c:") || total == 0.0 {
+                let dt = (d.total_space() as f64) / (1024.0 * 1024.0 * 1024.0);
+                let avail = (d.available_space() as f64) / (1024.0 * 1024.0 * 1024.0);
+                total = dt;
+                used = (dt - avail).max(0.0);
+                if mount.starts_with("c:") {
+                    break;
+                }
             }
         }
-    }
+        (used, total)
+    };
     let disk_percent = if disk_total_gb > 0.0 {
         ((disk_used_gb / disk_total_gb) * 100.0).clamp(0.0, 100.0) as f32
     } else {
@@ -96,7 +111,7 @@ pub fn get_telemetry() -> SystemTelemetry {
 
 pub fn get_about_pc() -> AboutPcInfo {
     let mut guard = SYSINFO_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let sys = guard.get_or_insert_with(System::new_all);
+    let sys = guard.get_or_insert_with(low_mem_system);
     sys.refresh_memory();
     let cpu_brand = sys
         .cpus()
@@ -128,21 +143,25 @@ pub fn get_battery_state() -> BatteryState {
             has_battery: false,
             percent: 100,
             is_charging: false,
+            energy_saver: false,
         };
     }
     // 128 = no system battery, 255 = unknown
     let no_battery = (sps.BatteryFlag & 128) != 0 || sps.BatteryLifePercent == 255;
+    let energy_saver = sps.SystemStatusFlag == 1;
     if no_battery {
         BatteryState {
             has_battery: false,
             percent: 100,
             is_charging: sps.ACLineStatus == 1,
+            energy_saver,
         }
     } else {
         BatteryState {
             has_battery: true,
             percent: sps.BatteryLifePercent.min(100),
             is_charging: sps.ACLineStatus == 1,
+            energy_saver,
         }
     }
 }
@@ -153,6 +172,7 @@ pub fn get_battery_state() -> BatteryState {
         has_battery: false,
         percent: 100,
         is_charging: false,
+        energy_saver: false,
     }
 }
 
@@ -243,7 +263,70 @@ pub fn set_system_mute(_muted: bool) -> Result<AudioState, String> {
 }
 
 #[cfg(windows)]
+fn get_laptop_lcd_brightness() -> Option<u32> {
+    use std::ffi::c_void;
+    use windows::core::w;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct DisplayBrightness {
+        display_policy: u8,
+        ac_brightness: u8,
+        dc_brightness: u8,
+    }
+
+    const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x00230498;
+    unsafe {
+        let handle = CreateFileW(
+            w!(r"\\.\LCD"),
+            FILE_GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            Default::default(),
+            None,
+        )
+        .ok()?;
+        let mut db = DisplayBrightness::default();
+        let mut returned = 0u32;
+        let ok = DeviceIoControl(
+            handle,
+            IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS,
+            None,
+            0,
+            Some(&mut db as *mut _ as *mut c_void),
+            std::mem::size_of::<DisplayBrightness>() as u32,
+            Some(&mut returned),
+            None,
+        );
+        let _ = CloseHandle(handle);
+        if ok.is_ok() {
+            let level = if db.display_policy == 2 {
+                db.dc_brightness
+            } else {
+                db.ac_brightness
+            };
+            Some((level as u32).min(100))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
 pub fn get_brightness() -> BrightnessState {
+    if let Some(level) = get_laptop_lcd_brightness() {
+        return BrightnessState {
+            level,
+            supported: true,
+        };
+    }
+
     use windows::Win32::Devices::Display::{
         DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
         GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,

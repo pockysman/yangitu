@@ -1,8 +1,9 @@
 {
   "name": "yangitu",
   "private": true,
-  "version": "1.1.0",
-  "description": "Yangitu — macOS 26 Tahoe Liquid Glass desktop shell for Windows built with Rust & Tauri 2",
+  "version": "1.2.0",
+  "license": "MIT",
+  "description": "Yangitu — Lightweight macOS Liquid Glass desktop shell for Windows 11 built with Rust & Tauri 2",
   "type": "module",
   "scripts": {
     "dev": "vite",

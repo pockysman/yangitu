@@ -1,3 +1,47 @@
+/* Authentic macOS San Francisco Typography (bundled from fefelixa/macfonts) */
+@font-face {
+  font-family: "SF Pro Text";
+  src: url("../assets/fonts/SF-Pro-Text-Regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "SF Pro Text";
+  src: url("../assets/fonts/SF-Pro-Text-Medium.otf") format("opentype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "SF Pro Text";
+  src: url("../assets/fonts/SF-Pro-Text-Semibold.otf") format("opentype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "SF Pro Text";
+  src: url("../assets/fonts/SF-Pro-Text-Bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "SF Pro Display";
+  src: url("../assets/fonts/SF-Pro-Display-Semibold.otf") format("opentype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "SF Pro Display";
+  src: url("../assets/fonts/SF-Pro-Display-Bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 *,
 *::before,
 *::after {
@@ -15,10 +59,16 @@ body,
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
-    "Segoe UI", system-ui, sans-serif;
+  font-family: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont,
+    "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+.sf-display {
+  font-family: "SF Pro Display", "SF Pro Text", -apple-system, sans-serif;
 }
 
 button,
@@ -53,6 +103,29 @@ textarea:focus {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.38);
+}
+
+.settings-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.34) transparent;
+}
+.settings-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.settings-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 6px 0;
+}
+.settings-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.32);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.settings-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.52);
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 /* --- Craig Federighi Motion Physics --- */
@@ -156,4 +229,336 @@ textarea:focus {
   animation-play-state: paused;
   transform: scaleY(0.32);
   opacity: 0.6;
+}
+
+/* Looping marquee for Dynamic Island track titles (plays both while playing & paused) */
+@keyframes notch-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.notch-marquee-viewport {
+  overflow: hidden;
+  width: 100%;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 6%, #000 94%, transparent 100%);
+}
+
+.notch-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  will-change: transform;
+  animation: notch-marquee var(--marquee-dur, 12s) linear infinite;
+}
+
+.notch-marquee-track span.mq-copy {
+  display: inline-block;
+  padding-right: 36px;
+}
+
+@keyframes dock-minimize-pulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(0.86) translateY(5px);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+  }
+}
+
+.anim-minimize-pulse {
+  animation: dock-minimize-pulse 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Smooth macOS-style window open/close animations supporting Genie & Slide modes */
+@keyframes mac-win-genie-in {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scaleX(0.76) scaleY(0.84);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scaleX(1) scaleY(1);
+  }
+}
+
+@keyframes mac-win-genie-close {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scaleX(1) scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(24px) scaleX(0.74) scaleY(0.82);
+  }
+}
+
+@keyframes mac-win-slide-in {
+  0% {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mac-win-slide-close {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(32px);
+  }
+}
+
+@keyframes mac-win-close {
+  0% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.93) translateY(6px);
+  }
+}
+
+[data-anim-style="genie"] .anim-pop-in {
+  transform-origin: bottom center;
+  animation: mac-win-genie-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-anim-style="genie"] .anim-win-close {
+  transform-origin: bottom center;
+  animation: mac-win-genie-close 0.17s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+  pointer-events: none;
+}
+
+[data-anim-style="slide"] .anim-pop-in {
+  animation: mac-win-slide-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-anim-style="slide"] .anim-win-close {
+  animation: mac-win-slide-close 0.16s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+  pointer-events: none;
+}
+
+.anim-win-close {
+  animation: mac-win-close 0.16s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+  pointer-events: none;
+}
+
+/* Crisp line-by-line synced lyric entrance inside compact Dynamic Island */
+@keyframes lyric-line-in {
+  0% {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.anim-lyric-in {
+  animation: lyric-line-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Monochrome silver/white 5-bar waveform matching Alcove compact pill */
+@keyframes alcove-wave {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.alcove-eq {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.alcove-eq span {
+  display: block;
+  width: 2.4px;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--eq-color, rgba(255, 255, 255, 0.72));
+  transition: background 0.35s ease;
+  transform-origin: center;
+  animation: alcove-wave 0.78s ease-in-out infinite;
+}
+
+.alcove-eq span:nth-child(1) {
+  height: 55%;
+  animation-delay: 0.05s;
+}
+.alcove-eq span:nth-child(2) {
+  height: 92%;
+  animation-delay: 0.22s;
+  animation-duration: 0.68s;
+}
+.alcove-eq span:nth-child(3) {
+  height: 100%;
+  animation-delay: 0.12s;
+  animation-duration: 0.84s;
+}
+.alcove-eq span:nth-child(4) {
+  height: 76%;
+  animation-delay: 0.31s;
+  animation-duration: 0.72s;
+}
+.alcove-eq span:nth-child(5) {
+  height: 46%;
+  animation-delay: 0.18s;
+  animation-duration: 0.64s;
+}
+.alcove-eq.paused span {
+  animation-play-state: paused;
+  transform: scaleY(0.36);
+  opacity: 0.48;
+}
+
+/* Minimalist macOS-style Dynamic Island open / close spring animations */
+@keyframes alcove-island-open {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.84, 0.42);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1, 1);
+  }
+}
+
+@keyframes alcove-island-close {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.82, 0.38);
+  }
+}
+
+@keyframes alcove-pill-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-7px) scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.anim-alcove-open {
+  transform-origin: top center;
+  animation: alcove-island-open 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-alcove-close {
+  transform-origin: top center;
+  animation: alcove-island-close 0.19s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+
+.anim-alcove-pill {
+  transform-origin: top center;
+  animation: alcove-pill-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.alcove-ctrl-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  color: #ffffff;
+  transition: background 0.16s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.alcove-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.alcove-ctrl-btn:active {
+  transform: scale(0.92);
+}
+
+/* Butter-smooth GPU spring morph shell for Dynamic Island (zero Win32 HWND resize!) */
+.island-morph-shell {
+  transform-origin: top center;
+  will-change: width, height, border-radius, transform, opacity;
+  transition:
+    width 0.42s cubic-bezier(0.22, 1.15, 0.36, 1),
+    height 0.42s cubic-bezier(0.22, 1.12, 0.36, 1),
+    border-radius 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.38s cubic-bezier(0.22, 1.08, 0.36, 1),
+    opacity 0.24s ease,
+    margin-top 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes island-content-in {
+  0% {
+    opacity: 0;
+    transform: translateY(3px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.island-content-fade {
+  animation: island-content-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Turbo Mode: ultra-snappy minimal animations for maximum responsiveness & lowest CPU/GPU usage */
+[data-turbo="true"] .island-morph-shell,
+[data-turbo="true"] .anim-pop-in,
+[data-turbo="true"] .anim-win-close,
+[data-turbo="true"] .anim-bounce,
+[data-turbo="true"] .anim-lyric-in,
+[data-turbo="true"] .anim-island-in,
+[data-turbo="true"] .anim-alcove-open,
+[data-turbo="true"] .anim-alcove-close,
+[data-turbo="true"] .anim-alcove-pill,
+[data-turbo="true"] .alcove-eq span,
+[data-turbo="true"] .eq-bars span,
+[data-turbo="true"] .mac-toggle-knob,
+[data-turbo="true"] .apple-slider-thumb,
+[data-turbo="true"] .glass-pill-btn {
+  animation: none !important;
+  transition-duration: 0.04s !important;
+}
+
+/* Turbo Mode also drops heavy GPU backdrop-filter compositor layers for lower RAM */
+[data-turbo="true"] .liquid-glass,
+[data-turbo="true"] .status-pill-btn,
+[data-turbo="true"] .liquid-glass-tint {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+[data-turbo="true"] .liquid-glass-wallpaper,
+[data-turbo="true"] .liquid-glass-specular {
+  display: none !important;
+}
+[data-turbo="true"][data-theme="liquid-glass"] {
+  --glass-bg: rgba(20, 24, 34, 0.9);
+  --glass-bg-elevated: rgba(24, 28, 40, 0.95);
 }

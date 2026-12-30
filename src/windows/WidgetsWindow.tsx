@@ -205,7 +205,7 @@ export const WidgetsWindow: React.FC = () => {
                 {now.toLocaleTimeString("en-US", {
                   hour: "2-digit",
                   minute: "2-digit",
-                  hour12: false,
+                  hour12: config.time_format !== "24h",
                 })}
               </div>
               <div

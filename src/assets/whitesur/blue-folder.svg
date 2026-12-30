@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="tabGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#19B2FF" />
+      <stop offset="100%" stop-color="#0B84FF" />
+    </linearGradient>
+    <linearGradient id="bodyGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1FC9FF" />
+      <stop offset="48%" stop-color="#0B93FF" />
+      <stop offset="100%" stop-color="#0066E8" />
+    </linearGradient>
+  </defs>
+  <!-- Back folder shape with rounded top-left tab -->
+  <path
+    d="M14 26a12 12 0 0 1 12-12h18.5c4.6 0 8.9 2.3 11.4 6.1l1.8 2.8c1.5 2.2 4 3.6 6.7 3.6H104a10 10 0 0 1 10 10v63.5a12 12 0 0 1-12 12H26a12 12 0 0 1-12-12V26Z"
+    fill="url(#tabGrad)"
+  />
+  <!-- White paper peeking out inside -->
+  <rect x="19" y="34" width="90" height="24" rx="6" fill="#FFFFFF" opacity="0.96" />
+  <!-- Front glossy rounded blue folder face -->
+  <rect x="14" y="40" width="100" height="72" rx="12" fill="url(#bodyGrad)" />
+  <!-- Soft specular rim along top edge -->
+  <path
+    d="M26 41h76a11 11 0 0 1 10.6 8.2A11 11 0 0 0 102 42H26a11 11 0 0 0-10.6 7.2A11 11 0 0 1 26 41Z"
+    fill="#FFFFFF"
+    opacity="0.34"
+  />
+</svg>

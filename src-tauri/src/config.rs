@@ -23,14 +23,86 @@ pub struct ShelfItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct AppointmentItem {
+    pub id: String,
+    pub date: String, // "YYYY-MM-DD"
+    pub time: String, // "HH:MM"
+    pub title: String,
+    pub source: String, // "local" | "google"
+}
+
+pub fn default_window_animation_style() -> String {
+    "genie".to_string()
+}
+
+pub fn default_finder_icon_style() -> String {
+    "finder".to_string()
+}
+
+pub fn default_lyric_font_size() -> f32 {
+    12.0
+}
+
+pub fn default_status_pills_items() -> Vec<String> {
+    vec![
+        "usb".to_string(),
+        "wifi".to_string(),
+        "volume".to_string(),
+        "date".to_string(),
+        "battery".to_string(),
+        "clock".to_string(),
+        "tray".to_string(),
+        "power".to_string(),
+    ]
+}
+
+pub fn default_power_pill_logo() -> String {
+    "windows".to_string()
+}
+
+pub fn default_power_menu_style() -> String {
+    "cards".to_string()
+}
+
+pub fn default_dock_auto_hide_delay_secs() -> f32 {
+    3.0
+}
+
+pub fn default_true() -> bool {
+    true
+}
+
+pub fn default_glass_opacity() -> u32 {
+    35
+}
+
+pub fn default_enabled_notch_tabs() -> Vec<String> {
+    vec![
+        "media".to_string(),
+        "notifs".to_string(),
+        "focus".to_string(),
+        "quick-share".to_string(),
+        "calendar".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DockConfig {
     pub enabled: bool,
     pub icon_size: u32,
     pub magnification: f32,
     pub bottom_margin: u32,
     pub auto_hide: bool,
+    #[serde(default = "default_dock_auto_hide_delay_secs")]
+    pub auto_hide_delay_secs: f32,
     pub hide_windows_taskbar: bool,
     pub show_running_apps: bool,
+    pub minimize_animation: bool,
+    pub window_animation_style: String, // "genie" | "slide"
+    pub finder_icon_style: String,      // "finder" | "blue-folder" | "windows"
+    pub indicator_color: String,
+    pub launchpad_action: String, // "spotlight" | "windows-start"
     pub pinned_apps: Vec<PinnedApp>,
 }
 
@@ -38,10 +110,32 @@ pub struct DockConfig {
 #[serde(default)]
 pub struct NotchConfig {
     pub enabled: bool,
+    pub auto_hide: bool,
+    #[serde(default = "default_true")]
+    pub show_idle_clock: bool,
     pub always_visible: bool,
     pub show_visualizer: bool,
+    pub show_lyrics: bool,
+    pub romanize_lyrics: bool,
+    pub lyric_font_size: f32,
+    pub lyric_highlight_color: String,
+    pub lyric_color_match_artwork: bool,
+    pub lyrics_offset_secs: f32,
+    pub show_sound_hud: bool,
+    pub show_brightness_hud: bool,
+    pub show_battery_hud: bool,
+    pub show_low_battery_hud: bool,
+    pub show_screenshot_hud: bool,
+    pub show_whatsapp_hud: bool,
+    pub show_call_hud: bool,
+    pub low_battery_threshold: u32,
+    pub hide_native_osd: bool,
+    pub top_offset: u32,
     pub scale: f32,
+    pub google_calendar_ics_url: String,
+    pub enabled_tabs: Vec<String>,
     pub drop_shelf: Vec<ShelfItem>,
+    pub appointments: Vec<AppointmentItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +156,15 @@ pub struct SpotlightConfig {
     pub clipboard_history_enabled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrashReportingConfig {
+    pub enabled: bool,
+    pub github_repo: String,
+    pub github_issue_number: u32,
+    pub github_token: String,
+}
+
 fn legacy_config_version() -> u32 {
     1
 }
@@ -71,15 +174,29 @@ fn legacy_config_version() -> u32 {
 pub struct YangituConfig {
     #[serde(default = "legacy_config_version")]
     pub config_version: u32,
-    pub theme: String, // "liquid-glass" | "frosted-dark" | "frosted-light" | "clear-tahoe"
+    pub language: String, // "en" | "id"
+    pub launch_at_startup: bool,
+    pub theme: String, // "liquid-glass" | "frosted-dark" | "frosted-light"
     pub accent_color: String,
+    pub adaptive_wallpaper_tint: bool,
     pub blur_intensity: u32,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: u32,
     pub menubar_enabled: bool,
     pub menubar_transparent: bool,
+    pub status_pills_enabled: bool,
+    pub status_pills_auto_hide: bool,
+    pub status_pills_items: Vec<String>,
+    pub power_pill_logo: String, // "windows" | "apple"
+    #[serde(default = "default_power_menu_style")]
+    pub power_menu_style: String, // "cards" | "classic"
+    pub time_format: String, // "12h" | "24h"
+    pub turbo_mode: bool,
     pub dock: DockConfig,
     pub notch: NotchConfig,
     pub widgets: WidgetsConfig,
     pub spotlight: SpotlightConfig,
+    pub crash_reporting: CrashReportingConfig,
 }
 
 impl Default for PinnedApp {
@@ -105,16 +222,34 @@ impl Default for ShelfItem {
     }
 }
 
+impl Default for AppointmentItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            date: String::new(),
+            time: "09:00".to_string(),
+            title: String::new(),
+            source: "local".to_string(),
+        }
+    }
+}
+
 impl Default for DockConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            icon_size: 48,
-            magnification: 1.52,
-            bottom_margin: 8,
+            icon_size: 34, // Small preset default (compact & sleek)
+            magnification: 1.45,
+            bottom_margin: 6,
             auto_hide: false,
+            auto_hide_delay_secs: default_dock_auto_hide_delay_secs(),
             hide_windows_taskbar: false, // Safety first: always false by default
             show_running_apps: true,
+            minimize_animation: true,
+            window_animation_style: default_window_animation_style(),
+            finder_icon_style: default_finder_icon_style(),
+            indicator_color: "#FFFFFF".to_string(),
+            launchpad_action: "spotlight".to_string(),
             pinned_apps: default_pinned_apps(),
         }
     }
@@ -124,10 +259,31 @@ impl Default for NotchConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            always_visible: true,
-            show_visualizer: true,
-            scale: 1.0,
+            auto_hide: true, // Auto-hide OLED Dynamic Island when idle
+            show_idle_clock: true,
+            always_visible: false,
+            show_visualizer: false,
+            show_lyrics: true, // Show live synced lyrics in compact Dynamic Island
+            romanize_lyrics: true, // Romanize non-Latin lyrics (JP/KR/AR/CN/etc.)
+            lyric_font_size: default_lyric_font_size(),
+            lyric_highlight_color: "#67E8F9".to_string(),
+            lyric_color_match_artwork: false,
+            lyrics_offset_secs: 0.0,
+            show_sound_hud: true,
+            show_brightness_hud: true,
+            show_battery_hud: true,
+            show_low_battery_hud: true,
+            show_screenshot_hud: true,
+            show_whatsapp_hud: true,
+            show_call_hud: true,
+            low_battery_threshold: 20,
+            hide_native_osd: true,
+            top_offset: 8,
+            scale: 1.2, // Preferred 1.2x OLED Dynamic Island default
+            google_calendar_ics_url: String::new(),
+            enabled_tabs: default_enabled_notch_tabs(),
             drop_shelf: Vec::new(),
+            appointments: Vec::new(),
         }
     }
 }
@@ -154,19 +310,42 @@ impl Default for SpotlightConfig {
     }
 }
 
+impl Default for CrashReportingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            github_repo: "pockysman/yangitu".to_string(),
+            github_issue_number: 1,
+            github_token: String::new(),
+        }
+    }
+}
+
 impl Default for YangituConfig {
     fn default() -> Self {
         Self {
-            config_version: 2,
+            config_version: 19,
+            language: "en".to_string(),
+            launch_at_startup: false,
             theme: "liquid-glass".to_string(),
             accent_color: "#0A84FF".to_string(),
+            adaptive_wallpaper_tint: true,
             blur_intensity: 28,
+            glass_opacity: default_glass_opacity(),
             menubar_enabled: false, // Clean Mode default: no top-left/top-right menu clutter
             menubar_transparent: true,
+            status_pills_enabled: true, // Top-right floating Date, Battery & Clock pills
+            status_pills_auto_hide: true, // Auto-hide on fullscreen/maximized apps so X button is clickable
+            status_pills_items: default_status_pills_items(),
+            power_pill_logo: default_power_pill_logo(),
+            power_menu_style: default_power_menu_style(),
+            time_format: "12h".to_string(),
+            turbo_mode: false,
             dock: DockConfig::default(),
             notch: NotchConfig::default(),
             widgets: WidgetsConfig::default(),
             spotlight: SpotlightConfig::default(),
+            crash_reporting: CrashReportingConfig::default(),
         }
     }
 }
@@ -293,7 +472,190 @@ pub fn load_config() -> YangituConfig {
             if cfg.config_version < 2 {
                 cfg.menubar_enabled = false;
                 cfg.widgets.enabled = false;
-                cfg.config_version = 2;
+                changed = true;
+            }
+            // Migrate removed clear-tahoe theme to liquid-glass
+            if cfg.theme == "clear-tahoe" {
+                cfg.theme = "liquid-glass".to_string();
+                changed = true;
+            }
+            // Migrate v2 configs to v3 sleek Dock (Small 34px) & 1.2x Dynamic Island
+            if cfg.config_version < 3 {
+                cfg.dock.icon_size = 34;
+                cfg.dock.magnification = 1.45;
+                cfg.dock.bottom_margin = 6;
+                cfg.notch.scale = 1.2;
+                changed = true;
+            }
+            // Migrate v3 configs to v4 auto-hide OLED Dynamic Island
+            if cfg.config_version < 4 {
+                cfg.notch.auto_hide = true;
+                changed = true;
+            }
+            // Migrate v4 configs to v5 adaptive wallpaper tint & macOS minimize animation
+            if cfg.config_version < 5 {
+                cfg.adaptive_wallpaper_tint = true;
+                cfg.dock.minimize_animation = true;
+                changed = true;
+            }
+            // Migrate v5 configs to v6 live synced lyrics in compact Dynamic Island
+            if cfg.config_version < 6 {
+                cfg.notch.show_lyrics = true;
+                changed = true;
+            }
+            // Migrate v6 configs to v7 Alcove Sound & Brightness HUD
+            if cfg.config_version < 7 {
+                cfg.notch.show_sound_hud = true;
+                cfg.notch.show_brightness_hud = true;
+                changed = true;
+            }
+            // Migrate v7 configs to v8 automatic GitHub crash reporting
+            if cfg.config_version < 8 {
+                if cfg.crash_reporting.github_repo.trim().is_empty() {
+                    cfg.crash_reporting.github_repo = "pockysman/yangitu".to_string();
+                }
+                if cfg.crash_reporting.github_issue_number == 0 {
+                    cfg.crash_reporting.github_issue_number = 1;
+                }
+                cfg.crash_reporting.enabled = true;
+                changed = true;
+            }
+            // Migrate v8 configs to v9 floating Dynamic Island + native OSD suppression
+            if cfg.config_version < 9 {
+                cfg.notch.top_offset = 8;
+                cfg.notch.hide_native_osd = true;
+                changed = true;
+            }
+            // Migrate v9 configs to v10 bilingual i18n + Windows autostart setting
+            if cfg.config_version < 10 {
+                if cfg.language != "en" && cfg.language != "id" {
+                    cfg.language = "en".to_string();
+                }
+                cfg.config_version = 10;
+                changed = true;
+            }
+            // Migrate v10 configs to v11 battery charging/unplugged HUD notifications
+            if cfg.config_version < 11 {
+                cfg.notch.show_battery_hud = true;
+                cfg.config_version = 11;
+                changed = true;
+            }
+            // Migrate v11 configs to v12 Launchpad action + Low Battery HUD notifications
+            if cfg.config_version < 12 {
+                if cfg.dock.launchpad_action != "spotlight"
+                    && cfg.dock.launchpad_action != "windows-start"
+                {
+                    cfg.dock.launchpad_action = "spotlight".to_string();
+                }
+                cfg.notch.show_low_battery_hud = true;
+                if cfg.notch.low_battery_threshold == 0 {
+                    cfg.notch.low_battery_threshold = 20;
+                }
+                cfg.config_version = 12;
+                changed = true;
+            }
+            // Migrate v12 configs to v13 Calendar appointments & karaoke lyric sync offset
+            if cfg.config_version < 13 {
+                cfg.config_version = 13;
+                changed = true;
+            }
+            // Migrate v13 configs to v14 floating top-right Status Pills (Date, Battery, Clock)
+            if cfg.config_version < 14 {
+                cfg.status_pills_enabled = true;
+                cfg.config_version = 14;
+                changed = true;
+            }
+            // Migrate v14 configs to v15 auto-hide Status Pills on fullscreen/maximized apps
+            if cfg.config_version < 15 {
+                cfg.status_pills_auto_hide = true;
+                cfg.config_version = 15;
+                changed = true;
+            }
+            // Migrate v15 configs to v16 (genie/slide, romanize lyrics, lyric artwork match, custom DI tabs)
+            if cfg.config_version < 16 {
+                if cfg.dock.window_animation_style != "genie"
+                    && cfg.dock.window_animation_style != "slide"
+                {
+                    cfg.dock.window_animation_style = default_window_animation_style();
+                }
+                if cfg.notch.enabled_tabs.is_empty() {
+                    cfg.notch.enabled_tabs = default_enabled_notch_tabs();
+                } else if !cfg.notch.enabled_tabs.iter().any(|t| t == "notifs") {
+                    cfg.notch.enabled_tabs.insert(1.min(cfg.notch.enabled_tabs.len()), "notifs".to_string());
+                }
+                cfg.notch.romanize_lyrics = true;
+                cfg.config_version = 16;
+                changed = true;
+            }
+            // Migrate v16 configs to v17 (lyric font size, screenshot HUD, status pills customizer, power logo, finder icon)
+            if cfg.config_version < 17 {
+                if !matches!(
+                    cfg.dock.finder_icon_style.as_str(),
+                    "finder" | "blue-folder" | "windows"
+                ) {
+                    cfg.dock.finder_icon_style = default_finder_icon_style();
+                }
+                if cfg.notch.lyric_font_size < 10.0 || cfg.notch.lyric_font_size > 18.0 {
+                    cfg.notch.lyric_font_size = default_lyric_font_size();
+                }
+                cfg.notch.show_screenshot_hud = true;
+                if cfg.status_pills_items.is_empty() {
+                    cfg.status_pills_items = default_status_pills_items();
+                } else if !cfg.status_pills_items.iter().any(|x| x == "power") {
+                    cfg.status_pills_items.push("power".to_string());
+                }
+                if cfg.power_pill_logo != "windows" && cfg.power_pill_logo != "apple" {
+                    cfg.power_pill_logo = default_power_pill_logo();
+                }
+                cfg.config_version = 17;
+                changed = true;
+            }
+            // Migrate v17 configs to v18 (dock auto-hide delay, glass opacity, power menu style, wifi & volume pills)
+            if cfg.config_version < 18 {
+                if cfg.dock.auto_hide_delay_secs <= 0.0 || !cfg.dock.auto_hide_delay_secs.is_finite() {
+                    cfg.dock.auto_hide_delay_secs = default_dock_auto_hide_delay_secs();
+                } else {
+                    cfg.dock.auto_hide_delay_secs = cfg.dock.auto_hide_delay_secs.clamp(0.5, 10.0);
+                }
+                if cfg.glass_opacity == 0 {
+                    cfg.glass_opacity = default_glass_opacity();
+                } else {
+                    cfg.glass_opacity = cfg.glass_opacity.clamp(15, 95);
+                }
+                if cfg.power_menu_style != "cards" && cfg.power_menu_style != "classic" {
+                    cfg.power_menu_style = default_power_menu_style();
+                }
+                if cfg.status_pills_items.is_empty() {
+                    cfg.status_pills_items = default_status_pills_items();
+                } else {
+                    let insert_pos = cfg
+                        .status_pills_items
+                        .iter()
+                        .position(|x| x == "usb")
+                        .map(|i| i + 1)
+                        .unwrap_or(0);
+                    if !cfg.status_pills_items.iter().any(|x| x == "wifi") {
+                        cfg.status_pills_items
+                            .insert(insert_pos.min(cfg.status_pills_items.len()), "wifi".to_string());
+                    }
+                    let vol_pos = cfg
+                        .status_pills_items
+                        .iter()
+                        .position(|x| x == "wifi")
+                        .map(|i| i + 1)
+                        .unwrap_or(insert_pos);
+                    if !cfg.status_pills_items.iter().any(|x| x == "volume") {
+                        cfg.status_pills_items
+                            .insert(vol_pos.min(cfg.status_pills_items.len()), "volume".to_string());
+                    }
+                }
+                cfg.config_version = 18;
+                changed = true;
+            }
+            // Migrate v18 configs to v19 (Dynamic Island idle clock toggle)
+            if cfg.config_version < 19 {
+                cfg.notch.show_idle_clock = true;
+                cfg.config_version = 19;
                 changed = true;
             }
             if changed {
@@ -326,10 +688,46 @@ mod tests {
     #[test]
     fn default_config_safety_invariants() {
         let cfg = YangituConfig::default();
-        assert_eq!(cfg.config_version, 2);
+        assert_eq!(cfg.config_version, 19);
+        assert!(cfg.notch.show_idle_clock);
+        assert!(cfg.status_pills_enabled);
+        assert!(cfg.status_pills_auto_hide);
+        assert_eq!(cfg.power_pill_logo, "windows");
+        assert_eq!(cfg.power_menu_style, "cards");
+        assert_eq!(cfg.glass_opacity, 35);
+        assert!((cfg.dock.auto_hide_delay_secs - 3.0).abs() < 0.01);
+        assert!(cfg.status_pills_items.contains(&"wifi".to_string()));
+        assert!(cfg.status_pills_items.contains(&"volume".to_string()));
+        assert!(cfg.status_pills_items.contains(&"power".to_string()));
+        assert_eq!(cfg.dock.finder_icon_style, "finder");
+        assert!((cfg.notch.lyric_font_size - 12.0).abs() < 0.01);
+        assert!(cfg.notch.show_screenshot_hud);
+        assert_eq!(cfg.dock.window_animation_style, "genie");
+        assert!(cfg.notch.romanize_lyrics);
+        assert!(!cfg.notch.lyric_color_match_artwork);
+        assert!(cfg.notch.enabled_tabs.iter().any(|t| t == "notifs"));
+        assert_eq!(cfg.language, "en");
+        assert!(!cfg.launch_at_startup);
         assert!(!cfg.dock.hide_windows_taskbar);
+        assert_eq!(cfg.dock.launchpad_action, "spotlight");
         assert!(!cfg.menubar_enabled);
         assert!(!cfg.widgets.enabled);
+        assert!(cfg.notch.auto_hide);
+        assert!(cfg.notch.show_lyrics);
+        assert!(cfg.notch.show_sound_hud);
+        assert!(cfg.notch.show_brightness_hud);
+        assert!(cfg.notch.show_battery_hud);
+        assert!(cfg.notch.show_low_battery_hud);
+        assert_eq!(cfg.notch.low_battery_threshold, 20);
+        assert!(cfg.notch.hide_native_osd);
+        assert_eq!(cfg.notch.top_offset, 8);
+        assert!(cfg.crash_reporting.enabled);
+        assert_eq!(cfg.crash_reporting.github_repo, "pockysman/yangitu");
+        assert_eq!(cfg.crash_reporting.github_issue_number, 1);
+        assert!(cfg.adaptive_wallpaper_tint);
+        assert!(cfg.dock.minimize_animation);
+        assert_eq!(cfg.dock.icon_size, 34);
+        assert!((cfg.notch.scale - 1.2).abs() < 0.001);
         assert_eq!(cfg.theme, "liquid-glass");
         assert!(cfg.dock.magnification >= 1.0);
         assert!(!cfg.dock.pinned_apps.is_empty());
@@ -338,17 +736,19 @@ mod tests {
     #[test]
     fn config_serde_round_trip() {
         let mut cfg = YangituConfig::default();
-        cfg.theme = "clear-tahoe".into();
+        cfg.theme = "frosted-dark".into();
         cfg.blur_intensity = 34;
         cfg.dock.bottom_margin = 14;
         cfg.notch.scale = 1.15;
+        cfg.notch.auto_hide = false;
         cfg.widgets.quick_notes = "Test note".into();
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: YangituConfig = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.theme, "clear-tahoe");
+        assert_eq!(back.theme, "frosted-dark");
         assert_eq!(back.blur_intensity, 34);
         assert_eq!(back.dock.bottom_margin, 14);
         assert!((back.notch.scale - 1.15).abs() < 0.001);
+        assert!(!back.notch.auto_hide);
         assert_eq!(back.widgets.quick_notes, "Test note");
     }
 
@@ -360,5 +760,63 @@ mod tests {
         assert!(!cfg.widgets.enabled);
         assert!(!cfg.dock.hide_windows_taskbar);
         assert_eq!(cfg.config_version, 1);
+    }
+
+    #[test]
+    fn v15_config_deserializes_with_v16_defaults() {
+        let legacy = r#"{
+            "config_version": 15,
+            "dock": { "icon_size": 34, "minimize_animation": true },
+            "notch": { "show_lyrics": true }
+        }"#;
+        let cfg: YangituConfig = serde_json::from_str(legacy).expect("parse v15");
+        assert_eq!(cfg.dock.window_animation_style, "genie");
+        assert!(cfg.notch.romanize_lyrics);
+        assert!(!cfg.notch.lyric_color_match_artwork);
+        assert_eq!(cfg.notch.enabled_tabs.len(), 5);
+        assert!(cfg.notch.enabled_tabs.contains(&"notifs".to_string()));
+    }
+
+    #[test]
+    fn v16_config_deserializes_with_v17_defaults() {
+        let legacy = r#"{
+            "config_version": 16,
+            "dock": { "window_animation_style": "slide" },
+            "notch": { "romanize_lyrics": false }
+        }"#;
+        let cfg: YangituConfig = serde_json::from_str(legacy).expect("parse v16");
+        assert_eq!(cfg.dock.finder_icon_style, "finder");
+        assert_eq!(cfg.dock.window_animation_style, "slide");
+        assert!((cfg.notch.lyric_font_size - 12.0).abs() < 0.01);
+        assert!(cfg.notch.show_screenshot_hud);
+        assert_eq!(cfg.power_pill_logo, "windows");
+        assert_eq!(cfg.status_pills_items.len(), 8);
+    }
+
+    #[test]
+    fn v17_config_deserializes_with_v18_defaults() {
+        let legacy = r#"{
+            "config_version": 17,
+            "power_pill_logo": "apple",
+            "status_pills_items": ["usb", "date", "battery", "clock", "tray", "power"]
+        }"#;
+        let cfg: YangituConfig = serde_json::from_str(legacy).expect("parse v17");
+        assert_eq!(cfg.power_pill_logo, "apple");
+        assert_eq!(cfg.power_menu_style, "cards");
+        assert_eq!(cfg.glass_opacity, 35);
+        assert!((cfg.dock.auto_hide_delay_secs - 3.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn v18_config_deserializes_with_v19_defaults() {
+        let legacy = r#"{
+            "config_version": 18,
+            "glass_opacity": 40,
+            "power_menu_style": "classic"
+        }"#;
+        let cfg: YangituConfig = serde_json::from_str(legacy).expect("parse v18");
+        assert_eq!(cfg.glass_opacity, 40);
+        assert_eq!(cfg.power_menu_style, "classic");
+        assert!(cfg.notch.show_idle_clock);
     }
 }

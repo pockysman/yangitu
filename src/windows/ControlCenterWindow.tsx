@@ -18,41 +18,48 @@ import {
 import { api } from "../api";
 import { GlassSurface } from "../components/GlassSurface";
 import { useYangituConfig, useStateTick, useWindowContext } from "../hooks/useYangitu";
+import { tr } from "../i18n";
 import type { BrightnessState, ThemeId } from "../types";
 
 const THEME_SWATCHES: { id: ThemeId; name: string; bg: string }[] = [
   {
     id: "liquid-glass",
-    name: "Liquid",
+    name: "Liquid Glass",
     bg: "linear-gradient(135deg, #2563EB, #38BDF8)",
   },
   {
     id: "frosted-dark",
-    name: "Dark",
+    name: "Dark Mode",
     bg: "linear-gradient(135deg, #1E2433, #0A0D14)",
   },
   {
     id: "frosted-light",
-    name: "Light",
+    name: "Light Mode",
     bg: "linear-gradient(135deg, #F8FAFC, #CBD5E1)",
-  },
-  {
-    id: "clear-tahoe",
-    name: "Clear",
-    bg: "linear-gradient(135deg, rgba(255,255,255,0.55), rgba(14,165,233,0.45))",
   },
 ];
 
 export const ControlCenterWindow: React.FC = () => {
-  const { config, saveConfig } = useYangituConfig();
   const ctx = useWindowContext();
   const tick = useStateTick();
+  const { config, saveConfig } = useYangituConfig(tick?.dominant_rgb ?? ctx?.dominant_rgb);
+  const lang = config.language || "en";
 
   const [brightness, setBrightness] = useState<BrightnessState>({
     level: 80,
     supported: true,
   });
   const [focusOn, setFocusOn] = useState(false);
+  const [closing, setClosing] = useState(false);
+
+  const smoothHide = () => {
+    if (closing) return;
+    setClosing(true);
+    window.setTimeout(() => {
+      api.hideWindowByLabel("control-center").catch(() => {});
+      setClosing(false);
+    }, 155);
+  };
 
   useEffect(() => {
     api
@@ -61,10 +68,15 @@ export const ControlCenterWindow: React.FC = () => {
       .catch(() => {});
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") api.hideWindowByLabel("control-center").catch(() => {});
+      if (e.key === "Escape") smoothHide();
     };
+    const onFocus = () => setClosing(false);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("focus", onFocus);
+    };
   }, []);
 
   const audio = tick?.telemetry.audio;
@@ -79,12 +91,20 @@ export const ControlCenterWindow: React.FC = () => {
   };
 
   return (
-    <div style={{ width: "100%", height: "100%", padding: 4 }}>
+    <div
+      className={closing ? "anim-win-close" : "anim-pop-in"}
+      style={{ width: "100%", height: "100%", padding: 0 }}
+    >
       <GlassSurface
         ctx={ctx}
         elevated
         borderRadius={24}
-        style={{ width: "100%", height: "100%" }}
+        style={{
+          width: "100%",
+          height: "100%",
+          boxShadow:
+            "inset 0 1px 0.5px var(--glass-border-top), inset 0 -1px 0.5px var(--glass-border-bottom), inset 1px 0 0.5px rgba(255,255,255,0.18), inset -1px 0 0.5px rgba(255,255,255,0.12)",
+        }}
       >
         <div
           style={{
@@ -281,7 +301,7 @@ export const ControlCenterWindow: React.FC = () => {
               }}
             >
               <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                <Sun size={13} /> Display
+                <Sun size={13} /> {tr(lang, "cc.display")}
               </span>
               <span style={{ color: "var(--text-secondary)" }}>
                 {brightness.supported ? `${brightness.level}%` : "External Monitor"}
@@ -327,7 +347,7 @@ export const ControlCenterWindow: React.FC = () => {
                 onClick={() => api.setMute(!(audio?.muted ?? false)).catch(() => {})}
                 style={{ display: "flex", alignItems: "center", gap: 5, fontWeight: 700 }}
               >
-                {audio?.muted ? <VolumeX size={13} /> : <Volume2 size={13} />} Sound
+                {audio?.muted ? <VolumeX size={13} /> : <Volume2 size={13} />} {tr(lang, "cc.sound")}
               </button>
               <span style={{ color: "var(--text-secondary)" }}>
                 {audio?.muted ? "Muted" : `${volPct}%`}
@@ -358,7 +378,7 @@ export const ControlCenterWindow: React.FC = () => {
             <div style={{ fontSize: 11, fontWeight: 700, marginBottom: 8 }}>
               Liquid Glass Appearance
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 7 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
               {THEME_SWATCHES.map((sw) => {
                 const active = config.theme === sw.id;
                 return (
@@ -411,7 +431,7 @@ export const ControlCenterWindow: React.FC = () => {
               className={`glass-pill-btn ${config.dock.auto_hide ? "active" : ""}`}
               style={{ justifyContent: "center", padding: "9px 8px", borderRadius: 13 }}
             >
-              <PanelBottom size={13} /> Auto-Hide Dock
+              <PanelBottom size={13} /> {tr(lang, "cc.autoHideDock")}
             </button>
             <button
               onClick={() =>
@@ -423,7 +443,7 @@ export const ControlCenterWindow: React.FC = () => {
               className={`glass-pill-btn ${config.widgets.enabled ? "active" : ""}`}
               style={{ justifyContent: "center", padding: "9px 8px", borderRadius: 13 }}
             >
-              <LayoutGrid size={13} /> Widgets
+              <LayoutGrid size={13} /> {tr(lang, "cc.widgets")}
             </button>
           </div>
 
@@ -440,18 +460,18 @@ export const ControlCenterWindow: React.FC = () => {
             className={`glass-pill-btn ${config.dock.hide_windows_taskbar ? "active" : ""}`}
             style={{ justifyContent: "center", padding: "8px 12px", borderRadius: 13 }}
           >
-            {config.dock.hide_windows_taskbar ? "Show Windows Taskbar" : "Hide Windows Taskbar"}
+            {config.dock.hide_windows_taskbar ? tr(lang, "cc.showTaskbar") : tr(lang, "cc.hideTaskbar")}
           </button>
 
           <button
             onClick={() => {
-              api.hideWindowByLabel("control-center").catch(() => {});
+              smoothHide();
               api.openSettingsTab("appearance");
             }}
             className="glass-pill-btn"
             style={{ justifyContent: "center", padding: "8px 12px", borderRadius: 13 }}
           >
-            <Settings size={13} /> Open Yangitu Settings…
+            <Settings size={13} /> {tr(lang, "cc.openSettings")}
           </button>
         </div>
       </GlassSurface>

@@ -1,5 +1,5 @@
 #define MyAppName "Yangitu"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "pockysman"
 #define MyAppURL "https://github.com/pockysman/yangitu"
 #define MyAppExeName "yangitu.exe"
@@ -49,7 +49,44 @@ Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Yangitu"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--open-settings"; Description: "Open {#MyAppName} Settings"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{app}\Restore-Windows-Taskbar.bat"; Flags: runhidden skipifdoesntexist; RunOnceId: "RestoreTaskbar"
+
+[Code]
+procedure UninstallExistingVersion();
+var
+  UninstallStr: string;
+  ExePath: string;
+  Params: string;
+  ResultCode: Integer;
+  RegKey: string;
+begin
+  // Stop any running Yangitu process before removing previous version
+  Exec('taskkill.exe', '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  RegKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E92D6F4-2C1B-4C7A-9F3B-4A7E2D8C1056}_is1';
+  UninstallStr := '';
+  if not RegQueryStringValue(HKCU, RegKey, 'UninstallString', UninstallStr) then
+    RegQueryStringValue(HKLM, RegKey, 'UninstallString', UninstallStr);
+
+  if UninstallStr <> '' then
+  begin
+    ExePath := RemoveQuotes(UninstallStr);
+    if FileExists(ExePath) then
+    begin
+      Params := '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES';
+      Exec(ExePath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Sleep(400);
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+  begin
+    UninstallExistingVersion();
+  end;
+end;

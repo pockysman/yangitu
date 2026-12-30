@@ -14,7 +14,7 @@ import { api } from "../api";
 import { GlassSurface } from "../components/GlassSurface";
 import { useYangituConfig, useStateTick, useWindowContext } from "../hooks/useYangitu";
 
-function formatMacDate(now: Date): string {
+function formatMacDate(now: Date, format24h = false): string {
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const months = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -23,8 +23,11 @@ function formatMacDate(now: Date): string {
   const day = days[now.getDay()];
   const mon = months[now.getMonth()];
   const date = now.getDate();
-  let hours = now.getHours();
   const mins = String(now.getMinutes()).padStart(2, "0");
+  if (format24h) {
+    return `${day} ${mon} ${date}  ${String(now.getHours()).padStart(2, "0")}:${mins}`;
+  }
+  let hours = now.getHours();
   const ampm = hours >= 12 ? "PM" : "AM";
   hours = hours % 12 || 12;
   return `${day} ${mon} ${date}  ${hours}:${mins} ${ampm}`;
@@ -237,7 +240,7 @@ export const MenuBarWindow: React.FC = () => {
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          {formatMacDate(now)}
+          {formatMacDate(now, config.time_format === "24h")}
         </button>
       </div>
 

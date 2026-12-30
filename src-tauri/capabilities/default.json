@@ -9,6 +9,12 @@
     "spotlight",
     "control-center",
     "widgets",
+    "status-pills",
+    "tray-popover",
+    "usb-popover",
+    "power-popover",
+    "volume-popover",
+    "wifi-popover",
     "settings"
   ],
   "permissions": [

@@ -348,9 +348,8 @@ pub fn builtin_actions() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         ("settings", "Yangitu Settings", "Customize Liquid Glass, Dock, Notch & Widgets"),
         ("theme:liquid-glass", "Theme: Liquid Glass", "Switch to macOS 26 Tahoe Liquid Glass"),
-        ("theme:frosted-dark", "Theme: Frosted Dark", "Switch to deep dark frosted glass"),
-        ("theme:frosted-light", "Theme: Frosted Light", "Switch to crisp light frosted glass"),
-        ("theme:clear-tahoe", "Theme: Clear Tahoe", "Switch to ultra-clear optical glass"),
+        ("theme:frosted-dark", "Theme: Dark Mode", "Switch to deep dark frosted glass"),
+        ("theme:frosted-light", "Theme: Light Mode", "Switch to crisp light frosted glass"),
         ("toggle-autohide", "Toggle Dock Auto-Hide", "Show or auto-hide Dock on maximized windows"),
         ("toggle-taskbar", "Toggle Windows Taskbar", "Safely hide or restore the Windows Taskbar"),
         ("toggle-widgets", "Toggle Desktop Widgets", "Show or hide desktop glass widgets"),
