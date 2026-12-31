@@ -8,8 +8,8 @@ use tauri::{AppHandle, Emitter};
 #[derive(Debug, Clone, Serialize)]
 pub struct SocialNotifEvent {
     pub id: String,
-    pub kind: String, // "whatsapp" | "call"
-    pub app: String,  // "whatsapp" | "phone"
+    pub kind: String, // "whatsapp" | "message" | "call"
+    pub app: String,  // "whatsapp" | "discord" | "telegram" | "line" | "phone"
     pub sender: String,
     pub body: String,
     pub subtitle: String,
@@ -55,6 +55,8 @@ fn infer_app_from_toast_xml(xml: &str) -> (&'static str, &'static str) {
         ("discord", "Discord")
     } else if lower.contains("telegram") {
         ("telegram", "Telegram")
+    } else if lower.contains("naver.line") || lower.contains("linecorp") || lower.contains("jp.naver") || lower.contains("line://") {
+        ("line", "LINE")
     } else if lower.contains("outlook") || lower.contains("mail") {
         ("mail", "Mail")
     } else if lower.contains("chrome") {
@@ -74,10 +76,12 @@ fn infer_app_from_toast_xml(xml: &str) -> (&'static str, &'static str) {
 
 pub fn parse_any_toast_for_history(xml: &str) -> Option<NotifHistoryItem> {
     if let Some(ev) = parse_toast_xml(xml) {
-        let app_label = if ev.app == "whatsapp" {
-            "WhatsApp"
-        } else {
-            "Phone"
+        let app_label = match ev.app.as_str() {
+            "whatsapp" => "WhatsApp",
+            "discord" => "Discord",
+            "telegram" => "Telegram",
+            "line" => "LINE",
+            _ => "Phone",
         };
         return Some(NotifHistoryItem {
             id: ev.id,
@@ -284,6 +288,13 @@ pub fn parse_toast_xml(xml: &str) -> Option<SocialNotifEvent> {
         || lower.contains("@s.whatsapp.net")
         || lower.contains("@g.us")
         || lower.contains("whatsapp");
+    let is_discord = lower.contains("discord");
+    let is_telegram = lower.contains("telegram") || lower.contains("tg://");
+    let is_line = lower.contains("naver.line")
+        || lower.contains("linecorp")
+        || lower.contains("jp.naver")
+        || lower.contains("line://")
+        || lower.contains("line_notification");
 
     let is_video_call = lower.contains("videocall")
         || lower.contains("video call")
@@ -301,7 +312,7 @@ pub fn parse_toast_xml(xml: &str) -> Option<SocialNotifEvent> {
         || (lower.contains("ms-phone:") && lower.contains("call"))
         || (lower.contains("yourphone") && lower.contains("call"));
 
-    if !is_whatsapp && !is_call {
+    if !is_whatsapp && !is_discord && !is_telegram && !is_line && !is_call {
         return None;
     }
 
@@ -318,15 +329,24 @@ pub fn parse_toast_xml(xml: &str) -> Option<SocialNotifEvent> {
             .first()
             .cloned()
             .unwrap_or_else(|| "Incoming Call".to_string());
-        let app = if is_whatsapp { "whatsapp" } else { "phone" };
-        let subtitle = if is_whatsapp {
-            if is_video_call {
-                "WhatsApp Video".to_string()
-            } else {
-                "WhatsApp".to_string()
-            }
+        let app = if is_whatsapp {
+            "whatsapp"
+        } else if is_discord {
+            "discord"
+        } else if is_telegram {
+            "telegram"
+        } else if is_line {
+            "line"
         } else {
-            "mobile".to_string()
+            "phone"
+        };
+        let subtitle = match app {
+            "whatsapp" if is_video_call => "WhatsApp Video".to_string(),
+            "whatsapp" => "WhatsApp".to_string(),
+            "discord" => "Discord Call".to_string(),
+            "telegram" => "Telegram Call".to_string(),
+            "line" => "LINE Call".to_string(),
+            _ => "mobile".to_string(),
         };
         Some(SocialNotifEvent {
             id: format!("call-{hash:x}"),
@@ -338,7 +358,7 @@ pub fn parse_toast_xml(xml: &str) -> Option<SocialNotifEvent> {
             avatar_data_url,
             timestamp_ms: now_ms,
         })
-    } else {
+    } else if is_whatsapp {
         let sender = texts
             .first()
             .cloned()
@@ -352,6 +372,38 @@ pub fn parse_toast_xml(xml: &str) -> Option<SocialNotifEvent> {
             id: format!("wa-{hash:x}"),
             kind: "whatsapp".to_string(),
             app: "whatsapp".to_string(),
+            sender,
+            body,
+            subtitle: "now".to_string(),
+            avatar_data_url,
+            timestamp_ms: now_ms,
+        })
+    } else {
+        let (app, label) = if is_discord {
+            ("discord", "Discord")
+        } else if is_telegram {
+            ("telegram", "Telegram")
+        } else {
+            ("line", "LINE")
+        };
+        let sender = texts
+            .first()
+            .cloned()
+            .unwrap_or_else(|| label.to_string());
+        let body = texts
+            .iter()
+            .skip(1)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if sender.eq_ignore_ascii_case(label) && body.is_empty() {
+            return None;
+        }
+        Some(SocialNotifEvent {
+            id: format!("{app}-{hash:x}"),
+            kind: "message".to_string(),
+            app: app.to_string(),
             sender,
             body,
             subtitle: "now".to_string(),
@@ -447,10 +499,20 @@ pub fn spawn_social_notif_watcher(
 
         let mut last_sig: (u64, u64) = (0, 0);
         loop {
-            let (show_wa, show_call, turbo) = cfg_arc
+            let (wa_on, dc_on, tg_on, ln_on, call_on, turbo) = cfg_arc
                 .lock()
-                .map(|c| (c.notch.show_whatsapp_hud, c.notch.show_call_hud, c.turbo_mode))
-                .unwrap_or((true, true, false));
+                .map(|c| {
+                    let n = &c.notifications;
+                    (
+                        n.whatsapp.enabled && c.notch.show_whatsapp_hud,
+                        n.discord.enabled && c.notch.show_whatsapp_hud,
+                        n.telegram.enabled && c.notch.show_whatsapp_hud,
+                        n.line.enabled && c.notch.show_whatsapp_hud,
+                        n.calls.enabled && c.notch.show_call_hud,
+                        c.turbo_mode,
+                    )
+                })
+                .unwrap_or((true, true, true, true, true, false));
             let sleep_ms = if turbo { 1100 } else { 650 };
             std::thread::sleep(Duration::from_millis(sleep_ms));
 
@@ -476,9 +538,20 @@ pub fn spawn_social_notif_watcher(
                     if let Some(hist) = parse_any_toast_for_history(&xml) {
                         push_history_item(&app, &history_arc, hist);
                     }
-                    // Emit live Dynamic Island banner for WhatsApp / Incoming Calls when enabled
+                    // Emit live Dynamic Island banner according to per-app Notification rules
                     if let Some(ev) = parse_toast_xml(&xml) {
-                        if (ev.kind == "whatsapp" && show_wa) || (ev.kind == "call" && show_call) {
+                        let allowed = match ev.kind.as_str() {
+                            "call" => call_on,
+                            "whatsapp" => wa_on,
+                            "message" => match ev.app.as_str() {
+                                "discord" => dc_on,
+                                "telegram" => tg_on,
+                                "line" => ln_on,
+                                _ => wa_on,
+                            },
+                            _ => false,
+                        };
+                        if allowed {
                             let _ = app.emit("yangitu:social-notif", ev);
                         }
                     }
@@ -542,6 +615,7 @@ pub fn focus_social_app(app_kind: &str) -> Result<(), String> {
         "whatsapp" => vec!["whatsapp"],
         "discord" => vec!["discord"],
         "telegram" => vec!["telegram"],
+        "line" => vec!["line"],
         "mail" | "outlook" => vec!["outlook", "mail"],
         "chrome" => vec!["chrome"],
         "edge" => vec!["edge"],
@@ -562,6 +636,12 @@ pub fn focus_social_app(app_kind: &str) -> Result<(), String> {
         crate::win32_shell::shell_open("ms-phone:", &[])
     } else if lower_kind == "whatsapp" {
         crate::win32_shell::shell_open("whatsapp:", &[])
+    } else if lower_kind == "discord" {
+        crate::win32_shell::shell_open("discord:", &[])
+    } else if lower_kind == "telegram" {
+        crate::win32_shell::shell_open("tg:", &[])
+    } else if lower_kind == "line" {
+        crate::win32_shell::shell_open("line:", &[])
     } else {
         Ok(())
     }
@@ -595,5 +675,28 @@ mod tests {
         assert_eq!(ev.app, "phone");
         assert_eq!(ev.sender, "Salman ismail");
         assert_eq!(ev.subtitle, "mobile");
+    }
+
+    #[test]
+    fn parses_discord_telegram_line_toasts() {
+        let dc = r#"<toast launch="discord://channels/1/2"><visual><binding template="ToastGeneric"><text>Alex (#general)</text><text>Join voice chat!</text></binding></visual></toast>"#;
+        let ev_dc = parse_toast_xml(dc).expect("should parse Discord toast");
+        assert_eq!(ev_dc.kind, "message");
+        assert_eq!(ev_dc.app, "discord");
+        assert_eq!(ev_dc.sender, "Alex (#general)");
+        assert_eq!(ev_dc.body, "Join voice chat!");
+
+        let tg = r#"<toast launch="tg://resolve?domain=bob"><visual><binding template="ToastGeneric"><text>Bob</text><text>Sent a photo</text></binding></visual></toast>"#;
+        let ev_tg = parse_toast_xml(tg).expect("should parse Telegram toast");
+        assert_eq!(ev_tg.kind, "message");
+        assert_eq!(ev_tg.app, "telegram");
+        assert_eq!(ev_tg.sender, "Bob");
+
+        let ln = r#"<toast launch="line://msg/text/hi"><visual><binding template="ToastGeneric"><text>Siti</text><text>Otw sekarang</text></binding></visual></toast>"#;
+        let ev_ln = parse_toast_xml(ln).expect("should parse LINE toast");
+        assert_eq!(ev_ln.kind, "message");
+        assert_eq!(ev_ln.app, "line");
+        assert_eq!(ev_ln.sender, "Siti");
+        assert_eq!(ev_ln.body, "Otw sekarang");
     }
 }

@@ -1,4 +1,4 @@
-use crate::win32_shell::restore_taskbar_emergency;
+use crate::win32_shell::restore_taskbar_on_quit;
 use crate::{schedule_open_window, schedule_toggle_window};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -27,7 +27,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 show_and_focus(app, "settings");
             }
             "quit" => {
-                restore_taskbar_emergency();
+                restore_taskbar_on_quit();
                 app.exit(0);
             }
             _ => {}

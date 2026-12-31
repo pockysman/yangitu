@@ -9,6 +9,7 @@ import type { AudioState } from "../types";
 import { useYangituConfig, useStateTick, useWindowContext } from "../hooks/useYangitu";
 import { ExternalDriveGlyph } from "./UsbPopoverWindow";
 import { AppleLogoGlyph, WindowsLogoGlyph } from "./PowerPopoverWindow";
+import { SystemMonitorGlyph } from "./SystemMonitorPopoverWindow";
 import { VolumeGlyph } from "./VolumePopoverWindow";
 import { WifiGlyph } from "./WifiPopoverWindow";
 
@@ -167,7 +168,9 @@ function formatPillTime(now: Date, format24h: boolean): string {
   return `${hours}:${mins} ${ampm}`;
 }
 
-export const StatusPillsWindow: React.FC = () => {
+export const StatusPillsWindow: React.FC<{ side?: "primary" | "left" }> = ({
+  side = "primary",
+}) => {
   const ctx = useWindowContext();
   const { config } = useYangituConfig(ctx?.dominant_rgb);
   const tick = useStateTick();
@@ -207,11 +210,27 @@ export const StatusPillsWindow: React.FC = () => {
   const usbDrives = tick?.removable_drives ?? [];
   const isCriticalBattery =
     Boolean(battery?.has_battery) && !battery?.is_charging && (battery?.percent ?? 100) < 10;
-  const enabledPills =
-    config.status_pills_items && config.status_pills_items.length > 0
+  const isSplit = Boolean(config.status_pills_split);
+  const splitEdge = config.status_pills_split_edge === "bottom" ? "bottom" : "top";
+  const singlePos = config.status_pills_position || "top-right";
+  const effPos = isSplit
+    ? `${splitEdge}-${side === "left" ? "left" : "right"}`
+    : singlePos;
+  const isLeftAlign = effPos.endsWith("left");
+  const isBottomAlign = effPos.startsWith("bottom");
+
+  if (!isSplit && side === "left") {
+    return null;
+  }
+
+  const orderedPills = isSplit
+    ? side === "left"
+      ? config.status_pills_left_items ?? ["date", "clock"]
+      : config.status_pills_right_items ?? ["usb", "system", "wifi", "volume", "battery", "tray", "power"]
+    : config.status_pills_items && config.status_pills_items.length > 0
       ? config.status_pills_items
-      : ["usb", "wifi", "volume", "date", "battery", "clock", "tray", "power"];
-  const showPill = (id: string) => enabledPills.includes(id);
+      : ["usb", "system", "wifi", "volume", "date", "battery", "clock", "tray", "power"];
+
   const isApplePower = config.power_pill_logo === "apple";
 
   const pillStyle: React.CSSProperties = {
@@ -250,209 +269,218 @@ export const StatusPillsWindow: React.FC = () => {
     cursor: "pointer",
   };
 
+  const renderPill = (id: string): React.ReactNode => {
+    switch (id) {
+      case "usb":
+        if (usbDrives.length === 0) return null;
+        return (
+          <button
+            key="usb"
+            className="status-pill-btn"
+            style={{ ...pillStyle, width: 36, padding: 0 }}
+            title={
+              lang === "id"
+                ? `Flash Drive (${usbDrives.map((d) => d.letter).join(", ")}) — Klik untuk Eject`
+                : `USB Drive (${usbDrives.map((d) => d.letter).join(", ")}) — Click to Eject`
+            }
+            onClick={() => api.toggleUsbPopover().catch(() => {})}
+          >
+            <ExternalDriveGlyph size={17} />
+          </button>
+        );
+      case "system":
+        return (
+          <button
+            key="system"
+            className="status-pill-btn"
+            style={{ ...pillStyle, width: 36, padding: 0 }}
+            title={`CPU ${Math.round(tick?.telemetry.cpu_percent ?? 0)}% • RAM ${Math.round(tick?.telemetry.mem_percent ?? 0)}% • GPU ${Math.round(tick?.telemetry.gpu_percent ?? 0)}%`}
+            onClick={() => api.toggleSystemPopover().catch(() => {})}
+          >
+            <SystemMonitorGlyph color={isLight ? "#1C1C1E" : "#FFFFFF"} size={15.5} />
+          </button>
+        );
+      case "wifi":
+        return (
+          <button
+            key="wifi"
+            className="status-pill-btn"
+            style={{ ...pillStyle, width: 36, padding: 0 }}
+            title={
+              !wifiRadioOn
+                ? lang === "id"
+                  ? "Wi-Fi Nonaktif"
+                  : "Wi-Fi Off"
+                : wifiConnected
+                  ? lang === "id"
+                    ? `Wi-Fi (${wifiSignal}%) — Pilih Jaringan`
+                    : `Wi-Fi (${wifiSignal}%) — Select Network`
+                  : lang === "id"
+                    ? "Wi-Fi Tidak Terhubung"
+                    : "Wi-Fi Disconnected"
+            }
+            onClick={() => api.toggleWifiPopover().catch(() => {})}
+          >
+            <WifiGlyph
+              color={isLight ? "#1C1C1E" : "#FFFFFF"}
+              size={15}
+              off={!wifiRadioOn || !wifiConnected}
+              signal={wifiConnected ? wifiSignal : 0}
+            />
+          </button>
+        );
+      case "volume":
+        return (
+          <button
+            key="volume"
+            className="status-pill-btn"
+            style={{ ...pillStyle, width: 36, padding: 0 }}
+            title={lang === "id" ? "Mixer Volume" : "Volume Mixer"}
+            onClick={() => api.toggleVolumePopover().catch(() => {})}
+          >
+            <VolumeGlyph
+              color={audio?.muted ? "#FF453A" : isLight ? "#1C1C1E" : "#FFFFFF"}
+              volume={audio?.volume ?? 0.5}
+              muted={audio?.muted ?? false}
+              size={15}
+            />
+          </button>
+        );
+      case "date":
+        return (
+          <button
+            key="date"
+            className="status-pill-btn"
+            style={pillStyle}
+            title={lang === "id" ? "Buka Tanggal & Janji" : "Open Calendar & Appointments"}
+            onClick={() => api.openNotchTab("calendar").catch(() => {})}
+          >
+            <CalendarGlyph color={isLight ? "#1C1C1E" : "#FFFFFF"} />
+            <span>{formatPillDate(now, lang)}</span>
+          </button>
+        );
+      case "battery":
+        if (!battery?.has_battery) return null;
+        return (
+          <button
+            key="battery"
+            className="status-pill-btn"
+            style={
+              isCriticalBattery
+                ? {
+                    ...pillStyle,
+                    background: "rgba(255, 59, 48, 0.9)",
+                    border: "1px solid rgba(255, 110, 102, 0.85)",
+                    boxShadow: "0 4px 16px rgba(255, 59, 48, 0.45)",
+                    color: "#FFFFFF",
+                  }
+                : pillStyle
+            }
+            title={
+              lang === "id"
+                ? `Baterai ${battery.percent}% — Buka Pengaturan Daya & Baterai`
+                : `Battery ${battery.percent}% — Open Power & Battery Settings`
+            }
+            onClick={() => api.runSystemAction("open-power-settings").catch(() => {})}
+          >
+            <SolidBatteryGlyph
+              percent={battery.percent}
+              charging={battery.is_charging}
+              energySaver={Boolean(battery.energy_saver)}
+              criticalRedPill={isCriticalBattery}
+              isLight={isLight}
+            />
+            <span
+              style={{
+                color: isCriticalBattery
+                  ? "#FFFFFF"
+                  : battery.is_charging
+                    ? "#30D158"
+                    : battery.energy_saver
+                      ? "#FFCC00"
+                      : battery.percent <= 20
+                        ? "#FF453A"
+                        : isLight
+                          ? "#1C1C1E"
+                          : "#FFFFFF",
+              }}
+            >
+              {battery.percent}%
+            </span>
+          </button>
+        );
+      case "clock":
+        return (
+          <button
+            key="clock"
+            className="status-pill-btn"
+            style={pillStyle}
+            title={lang === "id" ? "Buka Pengaturan Tanggal & Waktu" : "Open Date & Time Settings"}
+            onClick={() => api.runSystemAction("open-datetime-settings").catch(() => {})}
+          >
+            <span>{formatPillTime(now, format24h)}</span>
+          </button>
+        );
+      case "tray":
+        return (
+          <button
+            key="tray"
+            className="status-pill-btn"
+            style={{ ...pillStyle, width: 38, padding: 0 }}
+            title={lang === "id" ? "Buka System Tray Yangitu" : "Open Yangitu System Tray"}
+            onMouseEnter={() => setTrayHover(true)}
+            onMouseLeave={() => setTrayHover(false)}
+            onClick={() => {
+              setTrayOpen((v) => !v);
+              api.toggleTrayPopover().catch(() => {});
+            }}
+          >
+            <TrayToggleGlyph
+              color={isLight ? "#1C1C1E" : "#FFFFFF"}
+              isLight={isLight}
+              active={trayOpen}
+              hovered={trayHover}
+            />
+          </button>
+        );
+      case "power":
+        return (
+          <button
+            key="power"
+            className="status-pill-btn"
+            style={{ ...pillStyle, width: 36, padding: 0 }}
+            title={lang === "id" ? "Daya (Sleep / Restart / Shut Down)" : "Power (Sleep / Restart / Shut Down)"}
+            onClick={() => api.togglePowerPopover().catch(() => {})}
+          >
+            {isApplePower ? (
+              <AppleLogoGlyph color={isLight ? "#1C1C1E" : "#FFFFFF"} size={14.5} />
+            ) : (
+              <WindowsLogoGlyph color={isLight ? "#1C1C1E" : "#FFFFFF"} size={13.5} />
+            )}
+          </button>
+        );
+      default:
+        return null;
+    }
+  };
+
   return (
     <div
       style={{
         width: "100%",
         height: "100%",
         display: "flex",
-        alignItems: "flex-start",
-        justifyContent: "flex-end",
-        paddingTop: topOffset,
+        alignItems: isBottomAlign ? "flex-end" : "flex-start",
+        justifyContent: isLeftAlign ? "flex-start" : "flex-end",
+        paddingTop: isBottomAlign ? 0 : topOffset,
+        paddingBottom: isBottomAlign ? 8 : 0,
         gap: 7,
-        paddingRight: 2,
+        paddingLeft: isLeftAlign ? 2 : 0,
+        paddingRight: isLeftAlign ? 0 : 2,
         background: "transparent",
       }}
     >
-      {/* USB Flash Drive Pill -> Shown ONLY when enabled & a removable USB drive is connected */}
-      {showPill("usb") && usbDrives.length > 0 && (
-        <button
-          className="status-pill-btn"
-          style={{
-            ...pillStyle,
-            width: 36,
-            padding: 0,
-          }}
-          title={
-            lang === "id"
-              ? `Flash Drive (${usbDrives.map((d) => d.letter).join(", ")}) — Klik untuk Eject`
-              : `USB Drive (${usbDrives.map((d) => d.letter).join(", ")}) — Click to Eject`
-          }
-          onClick={() => api.toggleUsbPopover().catch(() => {})}
-        >
-          <ExternalDriveGlyph size={17} />
-        </button>
-      )}
-
-      {/* Wi-Fi Pill (EXACT same capsule style as System Tray) -> Opens macOS Wi-Fi Popover */}
-      {showPill("wifi") && (
-        <button
-          className="status-pill-btn"
-          style={{
-            ...pillStyle,
-            width: 36,
-            padding: 0,
-          }}
-          title={
-            !wifiRadioOn
-              ? lang === "id"
-                ? "Wi-Fi Nonaktif"
-                : "Wi-Fi Off"
-              : wifiConnected
-                ? lang === "id"
-                  ? `Wi-Fi (${wifiSignal}%) — Pilih Jaringan`
-                  : `Wi-Fi (${wifiSignal}%) — Select Network`
-                : lang === "id"
-                  ? "Wi-Fi Tidak Terhubung"
-                  : "Wi-Fi Disconnected"
-          }
-          onClick={() => api.toggleWifiPopover().catch(() => {})}
-        >
-          <WifiGlyph
-            color={isLight ? "#1C1C1E" : "#FFFFFF"}
-            size={15}
-            off={!wifiRadioOn || !wifiConnected}
-            signal={wifiConnected ? wifiSignal : 0}
-          />
-        </button>
-      )}
-
-      {/* Volume Pill (EXACT same capsule style as System Tray) -> Opens Volume Mixer Popover */}
-      {showPill("volume") && (
-        <button
-          className="status-pill-btn"
-          style={{
-            ...pillStyle,
-            width: 36,
-            padding: 0,
-          }}
-          title={lang === "id" ? "Mixer Volume" : "Volume Mixer"}
-          onClick={() => api.toggleVolumePopover().catch(() => {})}
-        >
-          <VolumeGlyph
-            color={audio?.muted ? "#FF453A" : isLight ? "#1C1C1E" : "#FFFFFF"}
-            volume={audio?.volume ?? 0.5}
-            muted={audio?.muted ?? false}
-            size={15}
-          />
-        </button>
-      )}
-
-      {/* Date Pill -> Opens Dynamic Island Calendar Tab */}
-      {showPill("date") && (
-      <button
-        className="status-pill-btn"
-        style={pillStyle}
-        title={lang === "id" ? "Buka Tanggal & Janji" : "Open Calendar & Appointments"}
-        onClick={() => api.openNotchTab("calendar").catch(() => {})}
-      >
-        <CalendarGlyph color={isLight ? "#1C1C1E" : "#FFFFFF"} />
-        <span>{formatPillDate(now, lang)}</span>
-      </button>
-      )}
-
-      {/* Battery Pill -> Turns RED below 10%, GREEN plug icon while charging, YELLOW in Energy Saver */}
-      {showPill("battery") && battery?.has_battery && (
-        <button
-          className="status-pill-btn"
-          style={
-            isCriticalBattery
-              ? {
-                  ...pillStyle,
-                  background: "rgba(255, 59, 48, 0.9)",
-                  border: "1px solid rgba(255, 110, 102, 0.85)",
-                  boxShadow: "0 4px 16px rgba(255, 59, 48, 0.45)",
-                  color: "#FFFFFF",
-                }
-              : pillStyle
-          }
-          title={
-            lang === "id"
-              ? `Baterai ${battery.percent}% — Buka Pengaturan Daya & Baterai`
-              : `Battery ${battery.percent}% — Open Power & Battery Settings`
-          }
-          onClick={() => api.runSystemAction("open-power-settings").catch(() => {})}
-        >
-          <SolidBatteryGlyph
-            percent={battery.percent}
-            charging={battery.is_charging}
-            energySaver={Boolean(battery.energy_saver)}
-            criticalRedPill={isCriticalBattery}
-            isLight={isLight}
-          />
-          <span
-            style={{
-              color: isCriticalBattery
-                ? "#FFFFFF"
-                : battery.is_charging
-                  ? "#30D158"
-                  : battery.energy_saver
-                    ? "#FFCC00"
-                    : battery.percent <= 20
-                      ? "#FF453A"
-                      : isLight
-                        ? "#1C1C1E"
-                        : "#FFFFFF",
-            }}
-          >
-            {battery.percent}%
-          </span>
-        </button>
-      )}
-
-      {/* Clock Pill -> Opens Windows Date & Time Settings */}
-      {showPill("clock") && (
-      <button
-        className="status-pill-btn"
-        style={pillStyle}
-        title={lang === "id" ? "Buka Pengaturan Tanggal & Waktu" : "Open Date & Time Settings"}
-        onClick={() => api.runSystemAction("open-datetime-settings").catch(() => {})}
-      >
-        <span>{formatPillTime(now, format24h)}</span>
-      </button>
-      )}
-
-      {/* Dual-Toggle Control Center / System Tray Pill -> Opens Yangitu Tray Popover right here */}
-      {showPill("tray") && (
-      <button
-        className="status-pill-btn"
-        style={{ ...pillStyle, width: 38, padding: 0 }}
-        title={lang === "id" ? "Buka System Tray Yangitu" : "Open Yangitu System Tray"}
-        onMouseEnter={() => setTrayHover(true)}
-        onMouseLeave={() => setTrayHover(false)}
-        onClick={() => {
-          setTrayOpen((v) => !v);
-          api.toggleTrayPopover().catch(() => {});
-        }}
-      >
-        <TrayToggleGlyph
-          color={isLight ? "#1C1C1E" : "#FFFFFF"}
-          isLight={isLight}
-          active={trayOpen}
-          hovered={trayHover}
-        />
-      </button>
-      )}
-
-      {/* Far-Right Power Pill (EXACT same capsule style as System Tray) -> Opens Sleep / Restart / Shut Down popover */}
-      {showPill("power") && (
-      <button
-        className="status-pill-btn"
-        style={{
-          ...pillStyle,
-          width: 36,
-          padding: 0,
-        }}
-        title={lang === "id" ? "Daya (Sleep / Restart / Shut Down)" : "Power (Sleep / Restart / Shut Down)"}
-        onClick={() => api.togglePowerPopover().catch(() => {})}
-      >
-        {isApplePower ? (
-          <AppleLogoGlyph color={isLight ? "#1C1C1E" : "#FFFFFF"} size={14.5} />
-        ) : (
-          <WindowsLogoGlyph color={isLight ? "#1C1C1E" : "#FFFFFF"} size={13.5} />
-        )}
-      </button>
-      )}
+      {orderedPills.map((id) => renderPill(id))}
 
       <style>{`
         .status-pill-btn:hover {

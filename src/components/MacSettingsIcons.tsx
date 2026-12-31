@@ -86,6 +86,40 @@ export const MacAboutInfoIcon: React.FC<GlyphProps> = ({ size = 14, color = "#FF
   </svg>
 );
 
+/** Crisp macOS Notifications red bell SF-Symbol */
+export const MacNotificationsIcon: React.FC<GlyphProps> = ({ size = 14, color = "#FFFFFF" }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: "block" }}>
+    <path
+      d="M12 3.2a5.5 5.5 0 0 0-5.5 5.5v3.2l-1.6 2.7a1 1 0 0 0 .86 1.5h12.48a1 1 0 0 0 .86-1.5l-1.6-2.7V8.7A5.5 5.5 0 0 0 12 3.2Z"
+      fill={color}
+    />
+    <path
+      d="M9.6 17.8a2.4 2.4 0 0 0 4.8 0"
+      stroke={color}
+      strokeWidth="1.9"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+/** Crisp macOS SF-Symbol Game Controller icon */
+export const MacGamingIcon: React.FC<GlyphProps> = ({ size = 15, color = "#FFFFFF" }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: "block" }}>
+    <path
+      d="M7.2 6.8h9.6a4.4 4.4 0 0 1 4.2 3.1l1 3.4a3.3 3.3 0 0 1-5.4 3.4L14.8 15H9.2l-1.8 1.7a3.3 3.3 0 0 1-5.4-3.4l1-3.4A4.4 4.4 0 0 1 7.2 6.8Z"
+      fill={color}
+    />
+    <path
+      d="M8.2 9.8v3.2M6.6 11.4h3.2"
+      stroke="rgba(0,0,0,0.48)"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    />
+    <circle cx="15.8" cy="10.6" r="0.95" fill="rgba(0,0,0,0.48)" />
+    <circle cx="17.7" cy="12.2" r="0.95" fill="rgba(0,0,0,0.48)" />
+  </svg>
+);
+
 interface MacSidebarSquircleProps {
   theme: ThemeId;
   gradient: string;

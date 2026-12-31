@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
   FolderOpen,
   Link2,
   Plus,
@@ -9,7 +10,12 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { api, onSettingsTab, onUpdateAvailable } from "../api";
+import {
+  api,
+  onSettingsCloseRequested,
+  onSettingsTab,
+  onUpdateAvailable,
+} from "../api";
 import { AppIcon } from "../components/AppIcon";
 import { GlassSurface } from "../components/GlassSurface";
 import {
@@ -17,10 +23,13 @@ import {
   MacControlCenterIcon,
   MacDesktopDockIcon,
   MacDynamicIslandIcon,
+  MacGamingIcon,
+  MacNotificationsIcon,
   MacPrivacyShieldIcon,
   MacSettingsGearIcon,
   MacSidebarSquircle,
 } from "../components/MacSettingsIcons";
+import { TahoeColorPicker } from "../components/TahoeColorPicker";
 import { TrafficLights } from "../components/TrafficLights";
 import {
   AppleLogoGlyph,
@@ -32,18 +41,35 @@ import {
 import { VolumeGlyph } from "./VolumePopoverWindow";
 import { WifiGlyph } from "./WifiPopoverWindow";
 import { ExternalDriveGlyph } from "./UsbPopoverWindow";
-import { useYangituConfig, useStateTick, useWindowContext } from "../hooks/useYangitu";
+import { SystemMonitorGlyph } from "./SystemMonitorPopoverWindow";
+import {
+  applyThemeVars,
+  useYangituConfig,
+  useStateTick,
+  useWindowContext,
+} from "../hooks/useYangitu";
 import { tr } from "../i18n";
 import type {
   AboutPcInfo,
   CrashLogStatus,
+  GamingStatus,
   InstalledApp,
+  MonitorMetrics,
   QuickShareStatus,
   ThemeId,
   UpdateInfo,
+  YangituConfig,
 } from "../types";
 
-type TabId = "home" | "dynamic-island" | "dock" | "status" | "safety" | "about";
+type TabId =
+  | "home"
+  | "dynamic-island"
+  | "dock"
+  | "status"
+  | "notifications"
+  | "gaming"
+  | "safety"
+  | "about";
 
 interface NavItem {
   id: TabId;
@@ -81,6 +107,20 @@ const NAV_ITEMS: NavItem[] = [
     gradient: "linear-gradient(180deg, #7D7AFF 0%, #5856D6 100%)",
     icon: <MacControlCenterIcon size={15} />,
     headerIcon: <MacControlCenterIcon size={18} color="currentColor" />,
+  },
+  {
+    id: "notifications",
+    labelKey: "tab.notifications",
+    gradient: "linear-gradient(180deg, #FF453A 0%, #D70015 100%)",
+    icon: <MacNotificationsIcon size={14} />,
+    headerIcon: <MacNotificationsIcon size={17} color="currentColor" />,
+  },
+  {
+    id: "gaming",
+    labelKey: "tab.gaming",
+    gradient: "linear-gradient(180deg, #34C759 0%, #248A3D 100%)",
+    icon: <MacGamingIcon size={16} />,
+    headerIcon: <MacGamingIcon size={19} color="currentColor" />,
   },
   {
     id: "safety",
@@ -122,6 +162,9 @@ function mapLegacyTab(t: string): TabId {
     case "crash-reports":
     case "safety":
       return "safety";
+    case "gaming":
+    case "game":
+      return "gaming";
     case "about":
       return "about";
     default:
@@ -428,8 +471,194 @@ export const SettingsWindow: React.FC = () => {
   const tick = useStateTick();
   const dominantRgb = tick?.dominant_rgb ?? ctx?.dominant_rgb;
   const dominantHex = tick?.dominant_hex ?? ctx?.dominant_hex ?? "#0A84FF";
-  const { config, saveConfig } = useYangituConfig(dominantRgb);
+  const {
+    config: savedConfig,
+    saveConfig: persistConfig,
+    loaded: configLoaded,
+  } = useYangituConfig(dominantRgb);
+
+  // Local draft buffer: every edit requires explicit Save confirmation & warns on unsaved close!
+  const [config, setDraft] = useState<YangituConfig>(savedConfig);
+  const [hasInitializedDraft, setHasInitializedDraft] = useState(false);
+  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
+  const [showQuitModal, setShowQuitModal] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [newGameExe, setNewGameExe] = useState("");
+  const [monitorInfo, setMonitorInfo] = useState<MonitorMetrics | null>(null);
+  const [gamingStatus, setGamingStatus] = useState<GamingStatus | null>(null);
+  const [islandPrevMode, setIslandPrevMode] = useState<"clock" | "lyrics" | "note" | "chat">("clock");
+  const [islandPrevApp, setIslandPrevApp] = useState<"whatsapp" | "discord" | "telegram" | "line">("whatsapp");
+  const [dockPrevHover, setDockPrevHover] = useState<string | null>(null);
+  const [showMiniSysMon, setShowMiniSysMon] = useState(false);
+  const [expandedNotifApps, setExpandedNotifApps] = useState<Record<string, boolean>>({});
+  const [dragPill, setDragPill] = useState<{
+    id: string;
+    fromSide: "single" | "left" | "right";
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    dragging: boolean;
+  } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    side: "single" | "left" | "right";
+    index: number;
+  } | null>(null);
+  const statusPreviewWrapRef = useRef<HTMLDivElement>(null);
+  const statusSingleZoneRef = useRef<HTMLDivElement>(null);
+  const statusLeftZoneRef = useRef<HTMLDivElement>(null);
+  const statusRightZoneRef = useRef<HTMLDivElement>(null);
+  const dragPillRef = useRef(dragPill);
+  dragPillRef.current = dragPill;
+  const dropTargetRef = useRef(dropTarget);
+  dropTargetRef.current = dropTarget;
+  const configRef = useRef(config);
+  configRef.current = config;
   const lang = config.language || "en";
+
+  const isDirty =
+    hasInitializedDraft &&
+    JSON.stringify(config) !== JSON.stringify(savedConfig);
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+
+  // Sync draft when savedConfig loads or updates externally while clean
+  useEffect(() => {
+    if (!configLoaded) return;
+    if (!hasInitializedDraft || !isDirtyRef.current) {
+      setDraft(savedConfig);
+      setHasInitializedDraft(true);
+    }
+  }, [savedConfig, configLoaded]);
+
+  // Live-preview theme changes inside Settings while editing draft
+  useEffect(() => {
+    if (hasInitializedDraft) {
+      applyThemeVars(config, dominantRgb);
+    }
+  }, [config, hasInitializedDraft, dominantRgb?.[0], dominantRgb?.[1], dominantRgb?.[2]]);
+
+  const saveConfig = (next: YangituConfig) => {
+    setDraft(next);
+  };
+
+  const commitDraft = async () => {
+    setSaving(true);
+    try {
+      await persistConfig(config);
+      setSavedToast(true);
+      window.setTimeout(() => setSavedToast(false), 1800);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const discardDraft = () => {
+    setDraft(savedConfig);
+    applyThemeVars(savedConfig, dominantRgb);
+  };
+
+  // Interactive pointer drag-to-reorder & Left/Right split-move for Status & Share preview
+  useEffect(() => {
+    if (!dragPill) return;
+    const isSplit = Boolean(configRef.current.status_pills_split);
+
+    const calcInsertionIndex = (
+      zoneEl: HTMLDivElement | null,
+      clientX: number,
+      draggedId: string
+    ): number => {
+      if (!zoneEl) return 0;
+      const pills = Array.from(
+        zoneEl.querySelectorAll<HTMLElement>("[data-preview-pill]")
+      ).filter((el) => el.dataset.previewPill !== draggedId);
+      let idx = 0;
+      for (const el of pills) {
+        const r = el.getBoundingClientRect();
+        if (clientX > r.left + r.width / 2) idx += 1;
+      }
+      return idx;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const cur = dragPillRef.current;
+      if (!cur) return;
+      const dx = ev.clientX - cur.startX;
+      const dy = ev.clientY - cur.startY;
+      const dragging = cur.dragging || Math.hypot(dx, dy) >= 5;
+      setDragPill({ ...cur, curX: ev.clientX, curY: ev.clientY, dragging });
+      if (!dragging) return;
+
+      if (isSplit) {
+        const wrapRect = statusPreviewWrapRef.current?.getBoundingClientRect();
+        const leftRect = statusLeftZoneRef.current?.getBoundingClientRect();
+        const rightRect = statusRightZoneRef.current?.getBoundingClientRect();
+        let targetSide: "left" | "right" = cur.fromSide === "left" ? "left" : "right";
+        if (leftRect && ev.clientX >= leftRect.left - 16 && ev.clientX <= leftRect.right + 16) {
+          targetSide = "left";
+        } else if (rightRect && ev.clientX >= rightRect.left - 16 && ev.clientX <= rightRect.right + 16) {
+          targetSide = "right";
+        } else if (wrapRect) {
+          targetSide = ev.clientX < wrapRect.left + wrapRect.width / 2 ? "left" : "right";
+        }
+        const zoneEl = targetSide === "left" ? statusLeftZoneRef.current : statusRightZoneRef.current;
+        const idx = calcInsertionIndex(zoneEl, ev.clientX, cur.id);
+        setDropTarget({ side: targetSide, index: idx });
+      } else {
+        const idx = calcInsertionIndex(statusSingleZoneRef.current, ev.clientX, cur.id);
+        setDropTarget({ side: "single", index: idx });
+      }
+    };
+
+    const onUp = () => {
+      const cur = dragPillRef.current;
+      const target = dropTargetRef.current;
+      if (cur) {
+        if (!cur.dragging) {
+          if (cur.id === "system") {
+            setShowMiniSysMon((s) => !s);
+          }
+        } else if (target) {
+          const cfg = configRef.current;
+          if (cfg.status_pills_split && (target.side === "left" || target.side === "right")) {
+            const leftList = [...(cfg.status_pills_left_items ?? ["date", "clock"])].filter((x) => x !== cur.id);
+            const rightList = [...(cfg.status_pills_right_items ?? ["usb", "system", "wifi", "volume", "battery", "tray", "power"])].filter((x) => x !== cur.id);
+            if (target.side === "left") {
+              leftList.splice(Math.max(0, Math.min(target.index, leftList.length)), 0, cur.id);
+            } else {
+              rightList.splice(Math.max(0, Math.min(target.index, rightList.length)), 0, cur.id);
+            }
+            setDraft({
+              ...cfg,
+              status_pills_left_items: leftList,
+              status_pills_right_items: rightList,
+            });
+          } else if (!cfg.status_pills_split) {
+            const base =
+              cfg.status_pills_items && cfg.status_pills_items.length > 0
+                ? [...cfg.status_pills_items]
+                : ["usb", "system", "wifi", "volume", "date", "battery", "clock", "tray", "power"];
+            const filtered = base.filter((x) => x !== cur.id);
+            filtered.splice(Math.max(0, Math.min(target.index, filtered.length)), 0, cur.id);
+            setDraft({
+              ...cfg,
+              status_pills_items: filtered,
+            });
+          }
+        }
+      }
+      setDragPill(null);
+      setDropTarget(null);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [dragPill?.id, dragPill?.fromSide]);
 
   const [tab, setTab] = useState<TabId>("home");
   const [about, setAbout] = useState<AboutPcInfo | null>(null);
@@ -540,12 +769,22 @@ export const SettingsWindow: React.FC = () => {
     api.getCrashLogStatus().then(setCrashStatus).catch(() => {});
   };
 
-  const smoothClose = () => {
+  const forceClose = () => {
     if (closing) return;
+    setShowUnsavedModal(false);
     setClosing(true);
     window.setTimeout(() => {
       api.hideWindowByLabel("settings").catch(() => {});
     }, 155);
+  };
+
+  const smoothClose = () => {
+    if (closing) return;
+    if (isDirtyRef.current) {
+      setShowUnsavedModal(true);
+      return;
+    }
+    forceClose();
   };
 
   useEffect(() => {
@@ -553,18 +792,39 @@ export const SettingsWindow: React.FC = () => {
     api.getUpdateStatus().then(setUpdateInfo).catch(() => {});
     api.getInstalledApps().then(setInstalled).catch(() => {});
     api.getQuickShareStatus().then(setQsStatus).catch(() => {});
+    api.getMonitorMetrics().then(setMonitorInfo).catch(() => {});
+    api.getGamingStatus().then(setGamingStatus).catch(() => {});
     refreshCrashStatus();
     const unlistenP = onSettingsTab((t) => setTab(mapLegacyTab(t)));
     const unlistenUpd = onUpdateAvailable((info) => setUpdateInfo(info));
+    const unlistenCloseReq = onSettingsCloseRequested(() => {
+      if (isDirtyRef.current) {
+        setShowUnsavedModal(true);
+      } else {
+        forceClose();
+      }
+    });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (isDirtyRef.current) {
+          setShowUnsavedModal(true);
+        }
+      }
+    };
     const onFocus = () => {
       setClosing(false);
       refreshCrashStatus();
+      api.getMonitorMetrics().then(setMonitorInfo).catch(() => {});
+      api.getGamingStatus().then(setGamingStatus).catch(() => {});
     };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("keydown", onKeyDown);
       unlistenP.then((u) => u());
       unlistenUpd.then((u) => u());
+      unlistenCloseReq.then((u) => u());
     };
   }, []);
 
@@ -722,6 +982,21 @@ export const SettingsWindow: React.FC = () => {
               >
                 {tr(lang, "btn.closeToTray")}
               </button>
+              <button
+                onClick={() => setShowQuitModal(true)}
+                className="glass-pill-btn"
+                style={{
+                  justifyContent: "center",
+                  fontSize: 11.5,
+                  borderRadius: 9,
+                  padding: "6px 10px",
+                  color: "#FF6961",
+                  borderColor: "rgba(255,69,58,0.28)",
+                  background: "rgba(255,69,58,0.1)",
+                }}
+              >
+                {tr(lang, "btn.quitYangitu")}
+              </button>
             </div>
           </div>
 
@@ -759,6 +1034,453 @@ export const SettingsWindow: React.FC = () => {
                 {tr(lang, activeNav.labelKey)}
               </span>
             </div>
+
+            {/* Pinned Interactive Previews (stay visible while scrolling Dock & Status tabs) */}
+            {(tab === "dock" || tab === "status") && (
+              <div
+                style={{
+                  flexShrink: 0,
+                  padding: "10px 22px 10px",
+                  borderBottom: "1px solid var(--separator)",
+                  background: "rgba(0,0,0,0.06)",
+                }}
+              >
+                {tab === "dock" && (
+                  <div
+                    style={{
+                      ...cardStyle,
+                      padding: "10px 14px 11px",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: 4,
+                    }}
+                  >
+                    <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--text-secondary)" }}>
+                        {tr(lang, "preview.live")}
+                      </span>
+                      <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                        {lang === "id" ? "Arahkan kursor ke ikon" : "Hover icons to test"}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        position: "relative",
+                        paddingTop: 40,
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "flex-end",
+                          gap: dockSizePreset === "Small" ? 7 : dockSizePreset === "Medium" ? 9 : 11,
+                          padding: dockSizePreset === "Small" ? "7px 12px 5px" : dockSizePreset === "Medium" ? "8px 14px 6px" : "9px 16px 6px",
+                          borderRadius: 16,
+                          background: "rgba(255,255,255,0.1)",
+                          border: "1px solid rgba(255,255,255,0.22)",
+                          transition: "all 0.24s cubic-bezier(0.22, 1, 0.36, 1)",
+                        }}
+                        onMouseLeave={() => setDockPrevHover(null)}
+                      >
+                        {[
+                          { name: "Finder", path: "C:\\Windows\\explorer.exe", active: true },
+                          { name: "Launchpad", path: "spotlight:apps", active: false },
+                          { name: "Terminal", path: "C:\\Windows\\System32\\cmd.exe", active: true },
+                          { name: "Settings", path: "builtin:settings", active: false },
+                        ].map((item) => {
+                          const basePrev = dockSizePreset === "Small" ? 26 : dockSizePreset === "Medium" ? 32 : 38;
+                          const isHot = dockPrevHover === item.name;
+                          const prevSize = isHot ? Math.round(basePrev * Math.min(1.38, config.dock.magnification || 1.35)) : basePrev;
+                          const dotColor = config.dock.indicator_color || "#FFFFFF";
+                          return (
+                            <div
+                              key={item.name}
+                              onMouseEnter={() => setDockPrevHover(item.name)}
+                              style={{
+                                position: "relative",
+                                display: "flex",
+                                flexDirection: "column",
+                                alignItems: "center",
+                                gap: 3,
+                                cursor: "pointer",
+                              }}
+                            >
+                              {isHot && item.active && (config.dock.show_window_preview ?? true) ? (
+                                <div
+                                  style={{
+                                    position: "absolute",
+                                    bottom: prevSize + 12,
+                                    width: 82,
+                                    padding: "4px 5px",
+                                    borderRadius: 8,
+                                    background: "rgba(18,22,32,0.92)",
+                                    border: "1px solid rgba(255,255,255,0.22)",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: 3,
+                                    pointerEvents: "none",
+                                  }}
+                                >
+                                  <span style={{ fontSize: 8.5, fontWeight: 600, color: "#FFFFFF", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                    {item.name}
+                                  </span>
+                                  <div style={{ height: 22, borderRadius: 4, background: "linear-gradient(135deg, rgba(10,132,255,0.45), rgba(48,209,88,0.28))" }} />
+                                </div>
+                              ) : isHot && (config.dock.show_app_labels ?? true) ? (
+                                <div
+                                  style={{
+                                    position: "absolute",
+                                    bottom: prevSize + 10,
+                                    padding: "2px 8px",
+                                    borderRadius: 7,
+                                    background: "rgba(18,22,32,0.92)",
+                                    border: "1px solid rgba(255,255,255,0.22)",
+                                    fontSize: 9.5,
+                                    fontWeight: 600,
+                                    color: "#FFFFFF",
+                                    whiteSpace: "nowrap",
+                                    pointerEvents: "none",
+                                  }}
+                                >
+                                  {item.name}
+                                </div>
+                              ) : null}
+                              <AppIcon
+                                name={item.name}
+                                path={item.path}
+                                finderIconStyle={config.dock.finder_icon_style}
+                                iconStyle={config.icon_style}
+                                iconStyleTone={config.icon_style_tone}
+                                iconTintColor={
+                                  !config.icon_tint_color || config.icon_tint_color === "auto"
+                                    ? dominantHex
+                                    : config.icon_tint_color
+                                }
+                                size={prevSize}
+                              />
+                              <span
+                                style={{
+                                  width: 4,
+                                  height: 4,
+                                  borderRadius: 99,
+                                  background: item.active ? dotColor : "transparent",
+                                }}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {tab === "status" && (() => {
+                  const isSplit = Boolean(config.status_pills_split);
+                  const activePills =
+                    config.status_pills_items && config.status_pills_items.length > 0
+                      ? config.status_pills_items
+                      : ["usb", "system", "wifi", "volume", "date", "battery", "clock", "tray", "power"];
+                  const leftPills = config.status_pills_left_items ?? ["date", "clock"];
+                  const rightPills = config.status_pills_right_items ?? ["usb", "system", "wifi", "volume", "battery", "tray", "power"];
+                  const miniIcon = config.theme === "frosted-light" ? "#1C1C1E" : "#FFFFFF";
+                  const capStyle = (extra?: React.CSSProperties): React.CSSProperties => ({
+                    height: 26,
+                    padding: "0 9px",
+                    borderRadius: 999,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 4,
+                    fontSize: 10.8,
+                    fontWeight: 700,
+                    color: miniIcon,
+                    background: config.theme === "frosted-light" ? "rgba(246,248,255,0.88)" : "rgba(18,26,40,0.44)",
+                    border: config.theme === "frosted-light" ? "1px solid rgba(0,0,0,0.1)" : "1px solid rgba(255,255,255,0.16)",
+                    cursor: dragPill?.dragging ? "grabbing" : "grab",
+                    userSelect: "none",
+                    touchAction: "none",
+                    transition: "opacity 0.14s ease, transform 0.14s ease",
+                    ...extra,
+                  });
+                  const pillContent = (id: string) => {
+                    switch (id) {
+                      case "usb":
+                        return <ExternalDriveGlyph color={miniIcon} size={14} />;
+                      case "system":
+                        return <SystemMonitorGlyph color={miniIcon} size={13.5} />;
+                      case "wifi":
+                        return <WifiGlyph color={miniIcon} size={12.5} signal={100} />;
+                      case "volume":
+                        return <VolumeGlyph color={miniIcon} volume={0.7} muted={false} size={12.5} />;
+                      case "date":
+                        return "Thu 31";
+                      case "battery":
+                        return <span style={{ color: "#30D158" }}>82%</span>;
+                      case "clock":
+                        return config.time_format === "24h" ? "16:29" : "4:29 PM";
+                      case "tray":
+                        return <MacControlCenterIcon size={12} color={miniIcon} />;
+                      case "power":
+                        return config.power_pill_logo === "apple" ? <AppleLogoGlyph color={miniIcon} size={12} /> : <WindowsLogoGlyph color={miniIcon} size={11} />;
+                      default:
+                        return id;
+                    }
+                  };
+                  const pillWidthStyle = (id: string): React.CSSProperties =>
+                    id === "usb" || id === "system" || id === "wifi" || id === "volume" || id === "power"
+                      ? { width: 28, padding: 0 }
+                      : id === "tray"
+                        ? { width: 30, padding: 0 }
+                        : {};
+
+                  const renderZonePills = (list: string[], side: "single" | "left" | "right") => {
+                    const filteredForSlot = dragPill?.dragging
+                      ? list.filter((x) => x !== dragPill.id)
+                      : list;
+                    const showIndicatorAt = (slotIdx: number) =>
+                      dragPill?.dragging &&
+                      dropTarget?.side === side &&
+                      dropTarget?.index === slotIdx;
+                    const dropBar = (keyStr: string) => (
+                      <span
+                        key={keyStr}
+                        style={{
+                          width: 2.5,
+                          height: 22,
+                          borderRadius: 99,
+                          background: "var(--accent)",
+                          flexShrink: 0,
+                        }}
+                      />
+                    );
+                    const nodes: React.ReactNode[] = [];
+                    list.forEach((id) => {
+                      const isDragged = dragPill?.dragging && dragPill.id === id;
+                      const slotBefore = isDragged ? -1 : filteredForSlot.indexOf(id);
+                      if (slotBefore >= 0 && showIndicatorAt(slotBefore)) {
+                        nodes.push(dropBar(`drop-${side}-${slotBefore}`));
+                      }
+                      nodes.push(
+                        <span
+                          key={`${side}-${id}`}
+                          data-preview-pill={id}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDragPill({
+                              id,
+                              fromSide: side,
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              curX: e.clientX,
+                              curY: e.clientY,
+                              dragging: false,
+                            });
+                          }}
+                          title={id === "system" ? "System Monitor (click or drag)" : lang === "id" ? "Geser untuk mengubah posisi" : "Drag to reorder"}
+                          style={capStyle({
+                            ...pillWidthStyle(id),
+                            opacity: isDragged ? 0.35 : 1,
+                            transform: isDragged ? "scale(0.92)" : "scale(1)",
+                          })}
+                        >
+                          {pillContent(id)}
+                        </span>
+                      );
+                    });
+                    if (showIndicatorAt(filteredForSlot.length)) {
+                      nodes.push(dropBar(`drop-${side}-end`));
+                    }
+                    return nodes;
+                  };
+
+                  return (
+                    <div
+                      style={{
+                        ...cardStyle,
+                        padding: "11px 14px 12px",
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--text-secondary)" }}>
+                          {tr(lang, "preview.live")}
+                        </span>
+                        <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                          {isSplit
+                            ? lang === "id"
+                              ? "Geser pil untuk urutkan atau pindah Kiri/Kanan"
+                              : "Drag pills to reorder or move Left/Right"
+                            : lang === "id"
+                              ? "Geser pil untuk mengubah urutan"
+                              : "Drag pills to reorder"}
+                        </span>
+                      </div>
+                      <div
+                        ref={statusPreviewWrapRef}
+                        style={{
+                          width: "100%",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: isSplit
+                            ? "space-between"
+                            : (config.status_pills_position || "top-right").endsWith("left")
+                              ? "flex-start"
+                              : "flex-end",
+                          flexWrap: "wrap",
+                          gap: 8,
+                          opacity: (config.status_pills_enabled ?? true) ? 1 : 0.35,
+                          transition: "opacity 0.2s ease",
+                        }}
+                      >
+                        {isSplit ? (
+                          <>
+                            <div
+                              ref={statusLeftZoneRef}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 5,
+                                flexWrap: "wrap",
+                                minWidth: 76,
+                                minHeight: 34,
+                                padding: "3px 6px",
+                                borderRadius: 12,
+                                border:
+                                  dragPill?.dragging && dropTarget?.side === "left"
+                                    ? "1px dashed var(--accent)"
+                                    : dragPill?.dragging
+                                      ? "1px dashed rgba(255,255,255,0.2)"
+                                      : "1px dashed transparent",
+                                background:
+                                  dragPill?.dragging && dropTarget?.side === "left"
+                                    ? "rgba(10,132,255,0.12)"
+                                    : "transparent",
+                                transition: "border-color 0.14s ease, background 0.14s ease",
+                              }}
+                            >
+                              {leftPills.length === 0 && (
+                                <span style={{ fontSize: 9.5, fontWeight: 600, color: "var(--text-muted)", padding: "0 6px" }}>
+                                  {lang === "id" ? "Kiri" : "Left"}
+                                </span>
+                              )}
+                              {renderZonePills(leftPills, "left")}
+                            </div>
+                            <div
+                              ref={statusRightZoneRef}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 5,
+                                flexWrap: "wrap",
+                                justifyContent: "flex-end",
+                                minWidth: 76,
+                                minHeight: 34,
+                                padding: "3px 6px",
+                                borderRadius: 12,
+                                border:
+                                  dragPill?.dragging && dropTarget?.side === "right"
+                                    ? "1px dashed var(--accent)"
+                                    : dragPill?.dragging
+                                      ? "1px dashed rgba(255,255,255,0.2)"
+                                      : "1px dashed transparent",
+                                background:
+                                  dragPill?.dragging && dropTarget?.side === "right"
+                                    ? "rgba(10,132,255,0.12)"
+                                    : "transparent",
+                                transition: "border-color 0.14s ease, background 0.14s ease",
+                              }}
+                            >
+                              {rightPills.length === 0 && (
+                                <span style={{ fontSize: 9.5, fontWeight: 600, color: "var(--text-muted)", padding: "0 6px" }}>
+                                  {lang === "id" ? "Kanan" : "Right"}
+                                </span>
+                              )}
+                              {renderZonePills(rightPills, "right")}
+                            </div>
+                          </>
+                        ) : (
+                          <div
+                            ref={statusSingleZoneRef}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 5,
+                              flexWrap: "wrap",
+                              minHeight: 34,
+                            }}
+                          >
+                            {renderZonePills(activePills, "single")}
+                          </div>
+                        )}
+                      </div>
+                      {showMiniSysMon && (
+                        <div
+                          style={{
+                            width: "100%",
+                            maxWidth: 280,
+                            padding: "8px 10px",
+                            borderRadius: 12,
+                            background: "var(--seg-bg)",
+                            border: "1px solid var(--card-border)",
+                            display: "grid",
+                            gridTemplateColumns: "1fr 1fr",
+                            gap: "6px 12px",
+                            fontSize: 10,
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {[
+                            ["CPU", tick?.telemetry.cpu_percent ?? 0, "#0A84FF"],
+                            ["RAM", tick?.telemetry.mem_percent ?? 0, "#30D158"],
+                            ["GPU", tick?.telemetry.gpu_percent ?? 0, "#BF5AF2"],
+                            ["Disk", tick?.telemetry.disk_percent ?? 0, "#FF9F0A"],
+                          ].map(([lbl, pct, col]) => (
+                            <div key={String(lbl)} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                <span style={{ fontWeight: 600 }}>{lbl}</span>
+                                <span>{Math.round(Number(pct))}%</span>
+                              </div>
+                              <div style={{ height: 4, borderRadius: 99, background: "rgba(255,255,255,0.14)", overflow: "hidden" }}>
+                                <div style={{ width: `${Math.min(100, Math.max(0, Number(pct)))}%`, height: "100%", background: String(col) }} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {dragPill?.dragging && (
+                        <div
+                          style={{
+                            position: "fixed",
+                            left: dragPill.curX,
+                            top: dragPill.curY,
+                            transform: "translate(-50%, -50%) scale(1.06)",
+                            pointerEvents: "none",
+                            zIndex: 999,
+                            ...capStyle({
+                              ...pillWidthStyle(dragPill.id),
+                              boxShadow: "0 8px 22px rgba(0,0,0,0.42)",
+                              borderColor: "var(--accent)",
+                              cursor: "grabbing",
+                            }),
+                          }}
+                        >
+                          {pillContent(dragPill.id)}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
 
             <div
               ref={scrollRef}
@@ -857,6 +1579,20 @@ export const SettingsWindow: React.FC = () => {
                       desc={tr(lang, "general.turboModeDesc")}
                       checked={!!config.turbo_mode}
                       onChange={(v) => saveConfig({ ...config, turbo_mode: v })}
+                    />
+                  </div>
+
+                  <SectionLabel text={tr(lang, "sec.display")} />
+                  <div style={cardStyle}>
+                    <RowToggle
+                      title={tr(lang, "display.autoScale")}
+                      desc={(() => {
+                        const m = tick?.monitor ?? monitorInfo;
+                        if (!m) return tr(lang, "display.autoScaleDesc");
+                        return `${tr(lang, "display.detected")}: ${m.physical_w}×${m.physical_h} (${m.tier}) • ${Math.round(m.scale_factor * 100)}% DPI • ${m.auto_ui_scale.toFixed(2)}×`;
+                      })()}
+                      checked={config.auto_scale_monitor ?? true}
+                      onChange={(v) => saveConfig({ ...config, auto_scale_monitor: v })}
                     />
                   </div>
 
@@ -1013,6 +1749,106 @@ export const SettingsWindow: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* macOS 26 Tahoe Icon & Widget Style (#1) */}
+                  <SectionLabel text={tr(lang, "iconStyle.title")} />
+                  <div style={{ ...cardStyle, padding: "12px 15px", display: "flex", flexDirection: "column", gap: 11 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+                      {(
+                        [
+                          ["default", tr(lang, "iconStyle.default")],
+                          ["dark", tr(lang, "iconStyle.dark")],
+                          ["clear", tr(lang, "iconStyle.clear")],
+                          ["tinted", tr(lang, "iconStyle.tinted")],
+                        ] as [string, string][]
+                      ).map(([sid, slabel]) => {
+                        const active = (config.icon_style || "default") === sid;
+                        const resolvedTint =
+                          !config.icon_tint_color || config.icon_tint_color === "auto"
+                            ? dominantHex
+                            : config.icon_tint_color;
+                        return (
+                          <button
+                            key={sid}
+                            type="button"
+                            onClick={() => saveConfig({ ...config, icon_style: sid })}
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "8px 4px",
+                              borderRadius: 12,
+                              background: active ? "var(--seg-active)" : "var(--seg-bg)",
+                              border: active ? "2px solid var(--accent)" : "1px solid var(--card-border)",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <AppIcon
+                              name="Finder"
+                              path="C:\Windows\explorer.exe"
+                              finderIconStyle={config.dock.finder_icon_style}
+                              iconStyle={sid}
+                              iconStyleTone={config.icon_style_tone}
+                              iconTintColor={resolvedTint}
+                              size={34}
+                            />
+                            <span style={{ fontSize: 10.5, fontWeight: active ? 700 : 500 }}>{slabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 14 }}>
+                      {(
+                        [
+                          ["light", tr(lang, "iconStyle.light")],
+                          ["dark", tr(lang, "iconStyle.dark")],
+                          ["auto", tr(lang, "iconStyle.auto")],
+                        ] as [string, string][]
+                      ).map(([tid, tlabel]) => {
+                        const sel = (config.icon_style_tone || "auto") === tid;
+                        return (
+                          <button
+                            key={tid}
+                            type="button"
+                            onClick={() => saveConfig({ ...config, icon_style_tone: tid })}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 6,
+                              fontSize: 11.5,
+                              fontWeight: sel ? 600 : 500,
+                              color: sel ? "var(--text-primary)" : "var(--text-secondary)",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 14,
+                                height: 14,
+                                borderRadius: 99,
+                                border: sel ? "4.5px solid #0A84FF" : "1.5px solid var(--card-border)",
+                                background: sel ? "#FFFFFF" : "rgba(255,255,255,0.12)",
+                                display: "inline-block",
+                              }}
+                            />
+                            {tlabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {divider}
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 550 }}>{tr(lang, "iconStyle.colorLabel")}</span>
+                      <TahoeColorPicker
+                        value={config.icon_tint_color || "auto"}
+                        themeColor={dominantHex}
+                        allowAuto
+                        lang={lang}
+                        onChange={(hex) => saveConfig({ ...config, icon_tint_color: hex })}
+                      />
+                    </div>
+                  </div>
+
                   <SectionLabel text={tr(lang, "sec.quick")} />
                   <div style={cardStyle}>
                     <RowToggle
@@ -1119,6 +1955,54 @@ export const SettingsWindow: React.FC = () => {
                       onChange={(v) => saveConfig({ ...config, notch: { ...config.notch, auto_hide: v } })}
                     />
                     {divider}
+                    <div
+                      style={{
+                        padding: "11px 15px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 14,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 550 }}>{tr(lang, "di.hoverSensitivity")}</div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+                          {tr(lang, "di.hoverSensitivityDesc")} •{" "}
+                          {(config.notch.hover_sensitivity || "medium") === "low"
+                            ? lang === "id"
+                              ? "Tepi atas 5px"
+                              : "Top edge 5px"
+                            : (config.notch.hover_sensitivity || "medium") === "high"
+                              ? lang === "id"
+                                ? "Area luas 32px"
+                                : "Wide zone 32px"
+                              : lang === "id"
+                                ? "Seimbang 15px"
+                                : "Balanced 15px"}
+                        </div>
+                      </div>
+                      <AnimatedSegmented
+                        value={
+                          config.notch.hover_sensitivity === "low" || config.notch.hover_sensitivity === "high"
+                            ? config.notch.hover_sensitivity
+                            : "medium"
+                        }
+                        turbo={Boolean(config.turbo_mode)}
+                        minWidth={210}
+                        options={[
+                          { value: "low", label: tr(lang, "di.sensLow") },
+                          { value: "medium", label: tr(lang, "di.sensMedium") },
+                          { value: "high", label: tr(lang, "di.sensHigh") },
+                        ]}
+                        onChange={(v) =>
+                          saveConfig({
+                            ...config,
+                            notch: { ...config.notch, hover_sensitivity: v },
+                          })
+                        }
+                      />
+                    </div>
+                    {divider}
                     <RowToggle
                       title={tr(lang, "di.idleClock")}
                       desc={tr(lang, "di.idleClockDesc")}
@@ -1133,40 +2017,204 @@ export const SettingsWindow: React.FC = () => {
                         display: "flex",
                         flexDirection: "column",
                         alignItems: "center",
-                        gap: 6,
+                        gap: 8,
                       }}
                     >
-                      <span style={{ fontSize: 10.5, color: "var(--text-secondary)", alignSelf: "flex-start" }}>
-                        {tr(lang, "preview.live")}
-                      </span>
-                      <div
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          minWidth: config.time_format === "24h" ? 96 : 118,
-                          height: 30,
-                          padding: "0 14px",
-                          borderRadius: 999,
-                          background: "#000000",
-                          border: "1px solid rgba(255,255,255,0.14)",
-                          color: "#FFFFFF",
-                          fontSize: 13,
-                          fontWeight: 700,
-                          letterSpacing: "-0.015em",
-                          fontVariantNumeric: "tabular-nums",
-                          opacity: (config.notch.show_idle_clock ?? true) ? 1 : 0.35,
-                          transition: "opacity 0.2s ease",
-                        }}
-                      >
-                        {(config.notch.show_idle_clock ?? true)
-                          ? config.time_format === "24h"
-                            ? "16:29"
-                            : "4:29 PM"
-                          : lang === "id"
-                            ? "Mati"
-                            : "Off"}
+                      <div style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--text-secondary)" }}>
+                          {tr(lang, "preview.live")}
+                        </span>
+                        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                          {(
+                            [
+                              ["clock", lang === "id" ? "Jam" : "Clock"],
+                              ["lyrics", lang === "id" ? "Lirik" : "Lyrics"],
+                              ["note", lang === "id" ? "Catatan" : "Note"],
+                              ["chat", "Chat"],
+                            ] as ["clock" | "lyrics" | "note" | "chat", string][]
+                          ).map(([m, label]) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setIslandPrevMode(m)}
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                padding: "2px 8px",
+                                borderRadius: 999,
+                                background: islandPrevMode === m ? "var(--accent)" : "var(--seg-bg)",
+                                color: islandPrevMode === m ? "#FFFFFF" : "var(--text-secondary)",
+                                border: "1px solid var(--card-border)",
+                                cursor: "pointer",
+                              }}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
+
+                      {islandPrevMode === "clock" && (
+                        <div
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            minWidth: config.time_format === "24h" ? 96 : 118,
+                            height: 30,
+                            padding: "0 14px",
+                            borderRadius: 999,
+                            background: "#000000",
+                            border: "1px solid rgba(255,255,255,0.14)",
+                            color: "#FFFFFF",
+                            fontSize: 13,
+                            fontWeight: 700,
+                            letterSpacing: "-0.015em",
+                            fontVariantNumeric: "tabular-nums",
+                            opacity: (config.notch.show_idle_clock ?? true) ? 1 : 0.35,
+                            transition: "opacity 0.2s ease",
+                          }}
+                        >
+                          {(config.notch.show_idle_clock ?? true)
+                            ? config.time_format === "24h"
+                              ? "16:29"
+                              : "4:29 PM"
+                            : lang === "id"
+                              ? "Mati"
+                              : "Off"}
+                        </div>
+                      )}
+
+                      {islandPrevMode === "lyrics" && (
+                        <div
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 8,
+                            height: Math.max(32, Math.round((config.notch.lyric_font_size ?? 12) * 2.05 + 8)),
+                            padding: "0 16px",
+                            borderRadius: 999,
+                            background: "#000000",
+                            border: "1px solid rgba(255,255,255,0.14)",
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontSize: config.notch.lyric_font_size ?? 12,
+                              fontWeight: 600,
+                              color: config.notch.lyric_highlight_color || "#67E8F9",
+                            }}
+                          >
+                            {lang === "id" ? "♪ Hati-hati di jalan" : "♪ Dancing in the"}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: config.notch.lyric_font_size ?? 12,
+                              fontWeight: 500,
+                              color: "rgba(255,255,255,0.52)",
+                            }}
+                          >
+                            {lang === "id" ? "ya..." : "moonlight..."}
+                          </span>
+                        </div>
+                      )}
+
+                      {islandPrevMode === "note" && (
+                        <div
+                          style={{
+                            width: 248,
+                            padding: "9px 12px",
+                            borderRadius: 14,
+                            background: "rgba(255, 214, 10, 0.2)",
+                            border: "1px solid rgba(255, 214, 10, 0.45)",
+                            color: "#FFF8CC",
+                            fontSize: 11.5,
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 4,
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9.5, opacity: 0.78 }}>
+                            <span>Sticky Note</span>
+                            <span style={{ display: "inline-flex", gap: 3 }}>
+                              {["#FFD60A", "#30D158", "#64D2FF", "#FF375F", "#BF5AF2"].map((c) => (
+                                <span key={c} style={{ width: 7, height: 7, borderRadius: 99, background: c }} />
+                              ))}
+                            </span>
+                          </div>
+                          <div>{lang === "id" ? "Beli kopi & cek jadwal rapat jam 3" : "Grab coffee & review 3 PM notes"}</div>
+                        </div>
+                      )}
+
+                      {islandPrevMode === "chat" && (() => {
+                        const meta = {
+                          whatsapp: { name: "WhatsApp", color: "#25D366", sender: "Budi", msg: "Otw sekarang!" },
+                          discord: { name: "Discord", color: "#5865F2", sender: "Alex", msg: "Join voice?" },
+                          telegram: { name: "Telegram", color: "#26A5E4", sender: "Siti", msg: "File sent ✓" },
+                          line: { name: "LINE", color: "#06C755", sender: "Dina", msg: "Sampai ketemu!" },
+                        }[islandPrevApp];
+                        return (
+                          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+                            <div
+                              style={{
+                                width: 266,
+                                height: 48,
+                                padding: "0 12px",
+                                borderRadius: 999,
+                                background: "#000000",
+                                border: "1px solid rgba(255,255,255,0.14)",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 10,
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: 28,
+                                  height: 28,
+                                  borderRadius: 99,
+                                  background: meta.color,
+                                  color: "#FFFFFF",
+                                  fontWeight: 700,
+                                  fontSize: 12,
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {meta.sender[0]}
+                              </div>
+                              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+                                <span style={{ fontSize: 9.5, fontWeight: 700, color: meta.color }}>{meta.name} · now</span>
+                                <span style={{ fontSize: 11.5, color: "#FFFFFF", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                  <strong>{meta.sender}</strong> <span style={{ opacity: 0.78 }}>{meta.msg}</span>
+                                </span>
+                              </div>
+                            </div>
+                            <div style={{ display: "flex", gap: 4 }}>
+                              {(["whatsapp", "discord", "telegram", "line"] as const).map((appId) => (
+                                <button
+                                  key={appId}
+                                  type="button"
+                                  onClick={() => setIslandPrevApp(appId)}
+                                  style={{
+                                    fontSize: 9.5,
+                                    fontWeight: 600,
+                                    padding: "1.5px 7px",
+                                    borderRadius: 999,
+                                    background: islandPrevApp === appId ? "rgba(255,255,255,0.2)" : "var(--seg-bg)",
+                                    color: islandPrevApp === appId ? "#FFFFFF" : "var(--text-secondary)",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  {appId === "whatsapp" ? "WA" : appId === "discord" ? "Discord" : appId === "telegram" ? "TG" : "LINE"}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                     {divider}
                     <RowToggle
@@ -1240,12 +2288,36 @@ export const SettingsWindow: React.FC = () => {
                       }
                     />
                     {divider}
-                    <div style={{ opacity: config.notch.lyric_color_match_artwork ? 0.5 : 1, transition: "opacity 0.16s ease" }}>
-                      <ColorSwatchRow
-                        title={tr(lang, "di.lyricColor")}
-                        desc={tr(lang, "di.lyricColorDesc")}
-                        presets={LYRIC_COLORS}
+                    <RowToggle
+                      title={tr(lang, "di.autoSync")}
+                      desc={tr(lang, "di.autoSyncDesc")}
+                      checked={config.notch.lyrics_auto_sync ?? true}
+                      onChange={(v) =>
+                        saveConfig({ ...config, notch: { ...config.notch, lyrics_auto_sync: v } })
+                      }
+                    />
+                    {divider}
+                    <div
+                      style={{
+                        padding: "11px 15px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 14,
+                        opacity: config.notch.lyric_color_match_artwork ? 0.5 : 1,
+                        transition: "opacity 0.16s ease",
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 550 }}>{tr(lang, "di.lyricColor")}</div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+                          {tr(lang, "di.lyricColorDesc")}
+                        </div>
+                      </div>
+                      <TahoeColorPicker
                         value={config.notch.lyric_highlight_color || "#67E8F9"}
+                        themeColor={dominantHex}
+                        lang={lang}
                         onChange={(hex) =>
                           saveConfig({ ...config, notch: { ...config.notch, lyric_highlight_color: hex } })
                         }
@@ -1268,79 +2340,33 @@ export const SettingsWindow: React.FC = () => {
                     />
                   </div>
 
-                  <SectionLabel text={tr(lang, "sec.alerts")} />
                   <div style={cardStyle}>
-                    <RowToggle
-                      title={tr(lang, "sound.showHud")}
-                      desc={tr(lang, "sound.showHudDesc")}
-                      checked={config.notch.show_sound_hud ?? true}
-                      onChange={(v) =>
-                        saveConfig({ ...config, notch: { ...config.notch, show_sound_hud: v } })
-                      }
-                    />
-                    {divider}
-                    <RowToggle
-                      title={tr(lang, "display.showHud")}
-                      desc={tr(lang, "display.showHudDesc")}
-                      checked={config.notch.show_brightness_hud ?? true}
-                      onChange={(v) =>
-                        saveConfig({ ...config, notch: { ...config.notch, show_brightness_hud: v } })
-                      }
-                    />
-                    {divider}
-                    <RowToggle
-                      title={tr(lang, "di.batteryHud")}
-                      desc={tr(lang, "di.batteryHudDesc")}
-                      checked={config.notch.show_battery_hud ?? true}
-                      onChange={(v) =>
-                        saveConfig({ ...config, notch: { ...config.notch, show_battery_hud: v } })
-                      }
-                    />
-                    {divider}
-                    <RowToggle
-                      title={tr(lang, "di.lowBatteryHud")}
-                      desc={tr(lang, "di.lowBatteryHudDesc")}
-                      checked={config.notch.show_low_battery_hud ?? true}
-                      onChange={(v) =>
-                        saveConfig({ ...config, notch: { ...config.notch, show_low_battery_hud: v } })
-                      }
-                    />
-                    {divider}
-                    <RowToggle
-                      title={tr(lang, "di.screenshotHud")}
-                      desc={tr(lang, "di.screenshotHudDesc")}
-                      checked={config.notch.show_screenshot_hud ?? true}
-                      onChange={(v) =>
-                        saveConfig({ ...config, notch: { ...config.notch, show_screenshot_hud: v } })
-                      }
-                    />
-                    {divider}
-                    <RowToggle
-                      title={tr(lang, "di.hideNativeOsd")}
-                      desc={tr(lang, "di.hideNativeOsdDesc")}
-                      checked={config.notch.hide_native_osd ?? true}
-                      onChange={(v) =>
-                        saveConfig({ ...config, notch: { ...config.notch, hide_native_osd: v } })
-                      }
-                    />
-                    {divider}
-                    <RowToggle
-                      title={tr(lang, "di.whatsappHud")}
-                      desc={tr(lang, "di.whatsappHudDesc")}
-                      checked={config.notch.show_whatsapp_hud ?? true}
-                      onChange={(v) =>
-                        saveConfig({ ...config, notch: { ...config.notch, show_whatsapp_hud: v } })
-                      }
-                    />
-                    {divider}
-                    <RowToggle
-                      title={tr(lang, "di.callHud")}
-                      desc={tr(lang, "di.callHudDesc")}
-                      checked={config.notch.show_call_hud ?? true}
-                      onChange={(v) =>
-                        saveConfig({ ...config, notch: { ...config.notch, show_call_hud: v } })
-                      }
-                    />
+                    <div
+                      style={{
+                        padding: "12px 15px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{tr(lang, "tab.notifications")}</div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+                          {lang === "id"
+                            ? "Atur durasi, antrean & aplikasi chat (WhatsApp, Discord, Telegram, LINE)"
+                            : "Configure duration, queue & chat apps (WhatsApp, Discord, Telegram, LINE)"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="glass-pill-btn active"
+                        onClick={() => setTab("notifications")}
+                        style={{ fontSize: 11.5, padding: "5px 12px", flexShrink: 0 }}
+                      >
+                        {lang === "id" ? "Buka →" : "Manage →"}
+                      </button>
+                    </div>
                   </div>
 
                   <SectionLabel text={tr(lang, "di.customTabs")} />
@@ -1355,12 +2381,13 @@ export const SettingsWindow: React.FC = () => {
                         ["focus", tr(lang, "notch.focus")],
                         ["quick-share", tr(lang, "notch.quickShare")],
                         ["calendar", tr(lang, "notch.calendar")],
+                        ["notes", lang === "id" ? "Catatan (Sticky Notes)" : "Notes (Sticky Notes)"],
                       ] as [string, string][]
                     ).map(([id, lbl], i, arr) => {
                       const currentTabs =
                         config.notch.enabled_tabs && config.notch.enabled_tabs.length > 0
                           ? config.notch.enabled_tabs
-                          : ["media", "notifs", "focus", "quick-share", "calendar"];
+                          : ["media", "focus", "calendar"];
                       const checked = currentTabs.includes(id);
                       return (
                         <React.Fragment key={id}>
@@ -1456,67 +2483,6 @@ export const SettingsWindow: React.FC = () => {
               {/* --- TAB 3: DOCK & TASKBAR --- */}
               {tab === "dock" && (
                 <>
-                  {/* Live Dock Mini-Preview */}
-                  <div
-                    style={{
-                      ...cardStyle,
-                      padding: "12px 15px 14px",
-                      display: "flex",
-                      flexDirection: "column",
-                      alignItems: "center",
-                      gap: 8,
-                    }}
-                  >
-                    <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--text-secondary)", alignSelf: "flex-start" }}>
-                      {tr(lang, "preview.live")}
-                    </span>
-                    <div
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "flex-end",
-                        gap: dockSizePreset === "Small" ? 7 : dockSizePreset === "Medium" ? 9 : 11,
-                        padding: dockSizePreset === "Small" ? "7px 12px 5px" : dockSizePreset === "Medium" ? "8px 14px 6px" : "9px 16px 6px",
-                        borderRadius: 16,
-                        background: "rgba(255,255,255,0.1)",
-                        border: "1px solid rgba(255,255,255,0.22)",
-                        boxShadow: "0 8px 22px rgba(0,0,0,0.24)",
-                        transition: "all 0.24s cubic-bezier(0.22, 1, 0.36, 1)",
-                      }}
-                    >
-                      {[
-                        { name: "Finder", path: "C:\\Windows\\explorer.exe", active: true },
-                        { name: "Launchpad", path: "spotlight:apps", active: false },
-                        { name: "Terminal", path: "C:\\Windows\\System32\\cmd.exe", active: true },
-                        { name: "Settings", path: "builtin:settings", active: false },
-                      ].map((item) => {
-                        const prevSize = dockSizePreset === "Small" ? 26 : dockSizePreset === "Medium" ? 32 : 38;
-                        const dotColor = config.dock.indicator_color || "#FFFFFF";
-                        return (
-                          <div
-                            key={item.name}
-                            style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}
-                          >
-                            <AppIcon
-                              name={item.name}
-                              path={item.path}
-                              finderIconStyle={config.dock.finder_icon_style}
-                              size={prevSize}
-                            />
-                            <span
-                              style={{
-                                width: 4,
-                                height: 4,
-                                borderRadius: 99,
-                                background: item.active ? dotColor : "transparent",
-                                boxShadow: item.active ? `0 0 6px ${dotColor}` : "none",
-                              }}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
                   <div style={cardStyle}>
                     <RowToggle
                       title={tr(lang, "dock.enable")}
@@ -1596,15 +2562,30 @@ export const SettingsWindow: React.FC = () => {
                       />
                     </div>
                     {divider}
-                    <ColorSwatchRow
-                      title={tr(lang, "dock.indicatorColor")}
-                      desc={tr(lang, "dock.indicatorColorDesc")}
-                      presets={DOT_COLORS}
-                      value={config.dock.indicator_color || "#FFFFFF"}
-                      onChange={(hex) =>
-                        saveConfig({ ...config, dock: { ...config.dock, indicator_color: hex } })
-                      }
-                    />
+                    <div
+                      style={{
+                        padding: "11px 15px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 14,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 550 }}>{tr(lang, "dock.indicatorColor")}</div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+                          {tr(lang, "dock.indicatorColorDesc")}
+                        </div>
+                      </div>
+                      <TahoeColorPicker
+                        value={config.dock.indicator_color || "#FFFFFF"}
+                        themeColor={dominantHex}
+                        lang={lang}
+                        onChange={(hex) =>
+                          saveConfig({ ...config, dock: { ...config.dock, indicator_color: hex } })
+                        }
+                      />
+                    </div>
                     {divider}
                     <div style={{ padding: "11px 15px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
                       <div style={{ minWidth: 0 }}>
@@ -1681,10 +2662,31 @@ export const SettingsWindow: React.FC = () => {
                     </div>
                     {divider}
                     <RowToggle
+                      title={tr(lang, "dock.showLabels")}
+                      desc={tr(lang, "dock.showLabelsDesc")}
+                      checked={config.dock.show_app_labels ?? true}
+                      onChange={(v) => saveConfig({ ...config, dock: { ...config.dock, show_app_labels: v } })}
+                    />
+                    {divider}
+                    <RowToggle
+                      title={tr(lang, "dock.showPreview")}
+                      desc={tr(lang, "dock.showPreviewDesc")}
+                      checked={config.dock.show_window_preview ?? true}
+                      onChange={(v) => saveConfig({ ...config, dock: { ...config.dock, show_window_preview: v } })}
+                    />
+                    {divider}
+                    <RowToggle
                       title={tr(lang, "general.hideTaskbar")}
                       desc={tr(lang, "general.hideTaskbarDesc")}
                       checked={config.dock.hide_windows_taskbar}
                       onChange={(v) => saveConfig({ ...config, dock: { ...config.dock, hide_windows_taskbar: v } })}
+                    />
+                    {divider}
+                    <RowToggle
+                      title={tr(lang, "dock.winAutoHide")}
+                      desc={tr(lang, "dock.winAutoHideDesc")}
+                      checked={config.dock.auto_hide_windows_taskbar ?? true}
+                      onChange={(v) => saveConfig({ ...config, dock: { ...config.dock, auto_hide_windows_taskbar: v } })}
                     />
                   </div>
 
@@ -1766,106 +2768,6 @@ export const SettingsWindow: React.FC = () => {
               {/* --- TAB 4: STATUS & SHARE --- */}
               {tab === "status" && (
                 <>
-                  {/* Live Status Pills Mini-Preview (matching exact unified capsule style!) */}
-                  <div
-                    style={{
-                      ...cardStyle,
-                      padding: "12px 15px 14px",
-                      display: "flex",
-                      flexDirection: "column",
-                      alignItems: "center",
-                      gap: 9,
-                    }}
-                  >
-                    <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--text-secondary)", alignSelf: "flex-start" }}>
-                      {tr(lang, "preview.live")}
-                    </span>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        flexWrap: "wrap",
-                        gap: 6,
-                        opacity: (config.status_pills_enabled ?? true) ? 1 : 0.35,
-                        transition: "opacity 0.2s ease",
-                      }}
-                    >
-                      {(() => {
-                        const activePills =
-                          config.status_pills_items && config.status_pills_items.length > 0
-                            ? config.status_pills_items
-                            : ["usb", "wifi", "volume", "date", "battery", "clock", "tray", "power"];
-                        const has = (id: string) => activePills.includes(id);
-                        const miniCap: React.CSSProperties = {
-                          height: 26,
-                          padding: "0 9px",
-                          borderRadius: 999,
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          gap: 4,
-                          fontSize: 10.8,
-                          fontWeight: 700,
-                          color: config.theme === "frosted-light" ? "#1C1C1E" : "#FFFFFF",
-                          background:
-                            config.theme === "frosted-light"
-                              ? "rgba(246,248,255,0.88)"
-                              : "rgba(18,26,40,0.44)",
-                          border:
-                            config.theme === "frosted-light"
-                              ? "1px solid rgba(0,0,0,0.1)"
-                              : "1px solid rgba(255,255,255,0.16)",
-                          boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22)",
-                        };
-                        const miniIcon =
-                          config.theme === "frosted-light" ? "#1C1C1E" : "#FFFFFF";
-                        return (
-                          <>
-                            {has("usb") && (
-                              <span style={{ ...miniCap, width: 28, padding: 0 }}>
-                                <ExternalDriveGlyph color={miniIcon} size={14} />
-                              </span>
-                            )}
-                            {has("wifi") && (
-                              <span style={{ ...miniCap, width: 28, padding: 0 }}>
-                                <WifiGlyph color={miniIcon} size={12.5} signal={100} />
-                              </span>
-                            )}
-                            {has("volume") && (
-                              <span style={{ ...miniCap, width: 28, padding: 0 }}>
-                                <VolumeGlyph color={miniIcon} volume={0.7} muted={false} size={12.5} />
-                              </span>
-                            )}
-                            {has("date") && <span style={miniCap}>Thu 31</span>}
-                            {has("battery") && (
-                              <span style={{ ...miniCap, color: "#30D158" }}>82%</span>
-                            )}
-                            {has("clock") && (
-                              <span style={miniCap}>
-                                {config.time_format === "24h" ? "16:29" : "4:29 PM"}
-                              </span>
-                            )}
-                            {has("tray") && (
-                              <span style={{ ...miniCap, width: 30, padding: 0 }}>
-                                <MacControlCenterIcon size={12} color={miniIcon} />
-                              </span>
-                            )}
-                            {has("power") && (
-                              <span style={{ ...miniCap, width: 28, padding: 0 }}>
-                                {config.power_pill_logo === "apple" ? (
-                                  <AppleLogoGlyph color={miniIcon} size={12} />
-                                ) : (
-                                  <WindowsLogoGlyph color={miniIcon} size={11} />
-                                )}
-                              </span>
-                            )}
-                          </>
-                        );
-                      })()}
-                    </div>
-                  </div>
-
                   <div style={cardStyle}>
                     <RowToggle
                       title={tr(lang, "general.statusPills")}
@@ -1880,6 +2782,70 @@ export const SettingsWindow: React.FC = () => {
                       checked={config.status_pills_auto_hide ?? true}
                       onChange={(v) => saveConfig({ ...config, status_pills_auto_hide: v })}
                     />
+                    {divider}
+                    {/* 4-Corner Position & Split Mode (#6, #8) */}
+                    <div style={{ padding: "11px 15px", display: "flex", flexDirection: "column", gap: 9 }}>
+                      <div style={{ fontSize: 13, fontWeight: 550 }}>{tr(lang, "status.position")}</div>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7, opacity: config.status_pills_split ? 0.5 : 1 }}>
+                        {(
+                          [
+                            ["top-left", tr(lang, "status.posTopLeft")],
+                            ["top-right", tr(lang, "status.posTopRight")],
+                            ["bottom-left", tr(lang, "status.posBottomLeft")],
+                            ["bottom-right", tr(lang, "status.posBottomRight")],
+                          ] as [string, string][]
+                        ).map(([posId, posLbl]) => {
+                          const active = (config.status_pills_position || "top-right") === posId;
+                          return (
+                            <button
+                              key={posId}
+                              type="button"
+                              disabled={Boolean(config.status_pills_split)}
+                              onClick={() => saveConfig({ ...config, status_pills_position: posId })}
+                              style={{
+                                padding: "7px 10px",
+                                borderRadius: 9,
+                                fontSize: 11.5,
+                                fontWeight: active ? 700 : 500,
+                                background: active ? "var(--seg-active)" : "var(--seg-bg)",
+                                border: active ? "1.5px solid var(--accent)" : "1px solid var(--card-border)",
+                                color: "var(--text-primary)",
+                                cursor: config.status_pills_split ? "not-allowed" : "pointer",
+                              }}
+                            >
+                              {posLbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    {divider}
+                    <RowToggle
+                      title={tr(lang, "status.splitMode")}
+                      desc={tr(lang, "status.splitModeDesc")}
+                      checked={Boolean(config.status_pills_split)}
+                      onChange={(v) => saveConfig({ ...config, status_pills_split: v })}
+                    />
+                    {config.status_pills_split && (
+                      <>
+                        {divider}
+                        <div style={{ padding: "11px 15px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                          <span style={{ fontSize: 13, fontWeight: 550 }}>{tr(lang, "status.splitEdge")}</span>
+                          <AnimatedSegmented
+                            value={config.status_pills_split_edge === "bottom" ? "bottom" : "top"}
+                            turbo={Boolean(config.turbo_mode)}
+                            minWidth={170}
+                            options={[
+                              { value: "top", label: tr(lang, "status.edgeTop") },
+                              { value: "bottom", label: tr(lang, "status.edgeBottom") },
+                            ]}
+                            onChange={(edge) =>
+                              saveConfig({ ...config, status_pills_split_edge: edge })
+                            }
+                          />
+                        </div>
+                      </>
+                    )}
                     {divider}
                     <div
                       style={{
@@ -2091,49 +3057,223 @@ export const SettingsWindow: React.FC = () => {
 
                   <SectionLabel text={tr(lang, "status.customPills")} />
                   <div style={cardStyle}>
-                    <div style={{ padding: "10px 15px 4px", fontSize: 11, color: "var(--text-secondary)" }}>
-                      {tr(lang, "status.customPillsDesc")}
+                    <div style={{ padding: "10px 15px 6px", fontSize: 11, color: "var(--text-secondary)" }}>
+                      {config.status_pills_split
+                        ? lang === "id"
+                          ? "Atur posisi Kiri / Kanan dan urutan setiap pil"
+                          : "Choose Left / Right side and reorder each pill"
+                        : lang === "id"
+                          ? "Gunakan panah ↑ / ↓ untuk mengubah urutan pil"
+                          : "Use ↑ / ↓ arrows to reorder pills"}
                     </div>
-                    {(
-                      [
-                        ["usb", lang === "id" ? "USB / Flash Drive" : "USB Drive", lang === "id" ? "Muncul saat dicolok" : "Shows when plugged in"],
-                        ["wifi", "Wi-Fi", lang === "id" ? "Pilih & atur Wi-Fi" : "Switch Wi-Fi networks"],
-                        ["volume", "Volume", lang === "id" ? "Mixer suara aplikasi" : "App volume mixer"],
-                        ["date", lang === "id" ? "Tanggal" : "Date", lang === "id" ? "Buka kalender" : "Opens Calendar"],
-                        ["battery", lang === "id" ? "Baterai" : "Battery", lang === "id" ? "Sisa & status daya" : "Level & charging"],
-                        ["clock", lang === "id" ? "Jam" : "Clock", lang === "id" ? "Waktu saat ini" : "Current time"],
-                        ["tray", "System Tray", lang === "id" ? "Aplikasi minimize" : "Background apps"],
-                        ["power", lang === "id" ? "Tombol Daya" : "Power Menu", lang === "id" ? "Sleep, Restart, Mati" : "Sleep & Restart"],
-                      ] as [string, string, string][]
-                    ).map(([id, lbl, desc], i, arr) => {
-                      const currentPills =
+                    {(() => {
+                      const PILL_META: Record<string, [string, string]> = {
+                        usb: [lang === "id" ? "USB / Flash Drive" : "USB Drive", lang === "id" ? "Muncul saat dicolok" : "Shows when plugged in"],
+                        system: [lang === "id" ? "Monitor Sistem" : "System Monitor", "CPU, RAM, GPU & Disk"],
+                        wifi: ["Wi-Fi", lang === "id" ? "Pilih & atur Wi-Fi" : "Switch Wi-Fi networks"],
+                        volume: ["Volume", lang === "id" ? "Mixer suara aplikasi" : "App volume mixer"],
+                        date: [lang === "id" ? "Tanggal" : "Date", lang === "id" ? "Buka kalender" : "Opens Calendar"],
+                        battery: [lang === "id" ? "Baterai" : "Battery", lang === "id" ? "Sisa & status daya" : "Level & charging"],
+                        clock: [lang === "id" ? "Jam" : "Clock", lang === "id" ? "Waktu saat ini" : "Current time"],
+                        tray: ["System Tray", lang === "id" ? "Aplikasi minimize" : "Background apps"],
+                        power: [lang === "id" ? "Tombol Daya" : "Power Menu", lang === "id" ? "Sleep, Restart, Mati" : "Sleep & Restart"],
+                      };
+                      const ALL_IDS = Object.keys(PILL_META);
+                      const isSplit = Boolean(config.status_pills_split);
+                      const activeList =
                         config.status_pills_items && config.status_pills_items.length > 0
                           ? config.status_pills_items
-                          : ["usb", "wifi", "volume", "date", "battery", "clock", "tray", "power"];
-                      const checked = currentPills.includes(id);
-                      return (
-                        <React.Fragment key={id}>
-                          <RowToggle
-                            title={lbl}
-                            desc={desc}
-                            checked={checked}
-                            onChange={(next) => {
-                              if (!next && currentPills.length <= 1) return;
-                              const updated = next
-                                ? Array.from(new Set([...currentPills, id]))
-                                : currentPills.filter((p) => p !== id);
-                              saveConfig({ ...config, status_pills_items: updated });
-                            }}
-                          />
-                          {i < arr.length - 1 && divider}
-                        </React.Fragment>
-                      );
-                    })}
+                          : ALL_IDS;
+                      const orderedIds = [
+                        ...activeList.filter((x) => x in PILL_META),
+                        ...ALL_IDS.filter((x) => !activeList.includes(x)),
+                      ];
+                      const leftList = config.status_pills_left_items ?? ["date", "clock"];
+                      const rightList = config.status_pills_right_items ?? [
+                        "usb",
+                        "system",
+                        "wifi",
+                        "volume",
+                        "battery",
+                        "tray",
+                        "power",
+                      ];
+
+                      const moveItem = (id: string, dir: -1 | 1) => {
+                        if (isSplit) {
+                          const inLeft = leftList.includes(id);
+                          const src = [...(inLeft ? leftList : rightList)];
+                          const i = src.indexOf(id);
+                          const j = i + dir;
+                          if (i < 0 || j < 0 || j >= src.length) return;
+                          [src[i], src[j]] = [src[j], src[i]];
+                          saveConfig({
+                            ...config,
+                            status_pills_left_items: inLeft ? src : leftList,
+                            status_pills_right_items: inLeft ? rightList : src,
+                          });
+                        } else {
+                          const base = [...orderedIds];
+                          const i = base.indexOf(id);
+                          const j = i + dir;
+                          if (i < 0 || j < 0 || j >= base.length) return;
+                          [base[i], base[j]] = [base[j], base[i]];
+                          saveConfig({
+                            ...config,
+                            status_pills_items: base.filter((x) => activeList.includes(x)),
+                          });
+                        }
+                      };
+
+                      const setSide = (id: string, target: "left" | "right") => {
+                        const nl = leftList.filter((x) => x !== id);
+                        const nr = rightList.filter((x) => x !== id);
+                        if (target === "left") nl.push(id);
+                        else nr.push(id);
+                        saveConfig({
+                          ...config,
+                          status_pills_left_items: nl,
+                          status_pills_right_items: nr,
+                        });
+                      };
+
+                      const displayRows = isSplit
+                        ? [
+                            ...leftList.filter((x) => x in PILL_META),
+                            ...rightList.filter((x) => x in PILL_META),
+                            ...ALL_IDS.filter((x) => !leftList.includes(x) && !rightList.includes(x)),
+                          ]
+                        : orderedIds;
+
+                      return displayRows.map((id, idx, arr) => {
+                        const [lbl, desc] = PILL_META[id];
+                        const isLeft = leftList.includes(id);
+                        const checked = isSplit
+                          ? leftList.includes(id) || rightList.includes(id)
+                          : activeList.includes(id);
+                        return (
+                          <React.Fragment key={id}>
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 10,
+                                padding: "9px 15px",
+                              }}
+                            >
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontSize: 12.8, fontWeight: 550 }}>{lbl}</div>
+                                <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>{desc}</div>
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                                {isSplit && checked && (
+                                  <div style={{ display: "flex", borderRadius: 7, overflow: "hidden", border: "1px solid var(--card-border)" }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSide(id, "left")}
+                                      style={{
+                                        fontSize: 9.5,
+                                        fontWeight: 700,
+                                        padding: "3px 7px",
+                                        background: isLeft ? "var(--accent)" : "var(--seg-bg)",
+                                        color: isLeft ? "#FFFFFF" : "var(--text-secondary)",
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      L
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSide(id, "right")}
+                                      style={{
+                                        fontSize: 9.5,
+                                        fontWeight: 700,
+                                        padding: "3px 7px",
+                                        background: !isLeft ? "var(--accent)" : "var(--seg-bg)",
+                                        color: !isLeft ? "#FFFFFF" : "var(--text-secondary)",
+                                        cursor: "pointer",
+                                      }}
+                                    >
+                                      R
+                                    </button>
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => moveItem(id, -1)}
+                                  title="Move left / up"
+                                  style={{
+                                    width: 22,
+                                    height: 22,
+                                    borderRadius: 6,
+                                    background: "var(--seg-bg)",
+                                    border: "1px solid var(--card-border)",
+                                    color: "var(--text-primary)",
+                                    fontSize: 11,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => moveItem(id, 1)}
+                                  title="Move right / down"
+                                  style={{
+                                    width: 22,
+                                    height: 22,
+                                    borderRadius: 6,
+                                    background: "var(--seg-bg)",
+                                    border: "1px solid var(--card-border)",
+                                    color: "var(--text-primary)",
+                                    fontSize: 11,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  ↓
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`mac-toggle ${checked ? "on" : ""}`}
+                                  onClick={() => {
+                                    if (isSplit) {
+                                      if (checked) {
+                                        saveConfig({
+                                          ...config,
+                                          status_pills_left_items: leftList.filter((x) => x !== id),
+                                          status_pills_right_items: rightList.filter((x) => x !== id),
+                                        });
+                                      } else {
+                                        saveConfig({
+                                          ...config,
+                                          status_pills_right_items: [...rightList, id],
+                                        });
+                                      }
+                                    } else {
+                                      if (checked && activeList.length <= 1) return;
+                                      const updated = checked
+                                        ? activeList.filter((p) => p !== id)
+                                        : [...activeList, id];
+                                      saveConfig({ ...config, status_pills_items: updated });
+                                    }
+                                  }}
+                                >
+                                  <span className="mac-toggle-knob" />
+                                </button>
+                              </div>
+                            </div>
+                            {idx < arr.length - 1 && divider}
+                          </React.Fragment>
+                        );
+                      });
+                    })()}
                   </div>
 
                   <SectionLabel text={tr(lang, "status.clickActions")} />
                   <div style={cardStyle}>
                     {[
+                      [lang === "id" ? "Monitor Sistem" : "System Monitor", lang === "id" ? "Lihat CPU, RAM, GPU & Disk" : "View CPU, RAM, GPU & Disk", "Task Manager"],
                       [lang === "id" ? "Wi-Fi" : "Wi-Fi", tr(lang, "status.clickWifiTo"), "Wi-Fi Popover"],
                       [lang === "id" ? "Volume" : "Volume", tr(lang, "status.clickVolumeTo"), "Volume Mixer"],
                       [lang === "id" ? "Tanggal (Wed 30)" : "Date (Wed 30)", tr(lang, "status.clickDateTo"), "Dynamic Island"],
@@ -2222,6 +3362,411 @@ export const SettingsWindow: React.FC = () => {
                 </>
               )}
 
+              {/* --- TAB: NOTIFICATIONS (DEDICATED #9, #12) --- */}
+              {tab === "notifications" && (() => {
+                const nCfg = config.notifications ?? {
+                  default_duration_secs: 3.0,
+                  system_duration_secs: 3.5,
+                  queue_instead_of_replace: true,
+                  whatsapp: { enabled: true, duration_secs: 3.0, suppress_native_banner: true },
+                  discord: { enabled: true, duration_secs: 3.0, suppress_native_banner: true },
+                  telegram: { enabled: true, duration_secs: 3.0, suppress_native_banner: true },
+                  line: { enabled: true, duration_secs: 3.0, suppress_native_banner: true },
+                  calls: { enabled: true, duration_secs: 15.0, suppress_native_banner: true },
+                };
+                const patchNotif = (next: Partial<typeof nCfg>) =>
+                  saveConfig({ ...config, notifications: { ...nCfg, ...next } });
+                const appRows: Array<{
+                  key: "whatsapp" | "discord" | "telegram" | "line" | "calls";
+                  name: string;
+                  color: string;
+                }> = [
+                  { key: "whatsapp", name: "WhatsApp", color: "#25D366" },
+                  { key: "discord", name: "Discord", color: "#5865F2" },
+                  { key: "telegram", name: "Telegram", color: "#26A5E4" },
+                  { key: "line", name: "LINE", color: "#06C755" },
+                  { key: "calls", name: lang === "id" ? "Panggilan Masuk" : "Incoming Calls", color: "#34C759" },
+                ];
+                return (
+                  <>
+                    <SectionLabel text={lang === "id" ? "ANTREAN & DURASI" : "QUEUE & DURATION"} />
+                    <div style={cardStyle}>
+                      <RowToggle
+                        title={lang === "id" ? "Antrekan Notifikasi (Jangan Timpa)" : "Queue Alerts (Never Overwrite)"}
+                        desc={
+                          lang === "id"
+                            ? "Notifikasi Power Saver & chat tidak hilang saat mengatur kecerahan/volume"
+                            : "Important alerts wait in line instead of being replaced"
+                        }
+                        checked={nCfg.queue_instead_of_replace}
+                        onChange={(v) => patchNotif({ queue_instead_of_replace: v })}
+                      />
+                      {divider}
+                      <PillSliderRow
+                        title={lang === "id" ? "Durasi Default Chat" : "Default Chat Duration"}
+                        valueLabel={
+                          nCfg.default_duration_secs === 0
+                            ? "Manual"
+                            : `${nCfg.default_duration_secs.toFixed(1)}s`
+                        }
+                        min={0}
+                        max={15}
+                        step={0.5}
+                        value={nCfg.default_duration_secs}
+                        onChange={(v) => patchNotif({ default_duration_secs: Math.round(v * 2) / 2 })}
+                      />
+                      {divider}
+                      <PillSliderRow
+                        title={lang === "id" ? "Durasi Notifikasi Sistem & Baterai" : "System & Battery Duration"}
+                        valueLabel={
+                          nCfg.system_duration_secs === 0
+                            ? "Manual"
+                            : `${nCfg.system_duration_secs.toFixed(1)}s`
+                        }
+                        min={0}
+                        max={15}
+                        step={0.5}
+                        value={nCfg.system_duration_secs}
+                        onChange={(v) => patchNotif({ system_duration_secs: Math.round(v * 2) / 2 })}
+                      />
+                    </div>
+
+                    <SectionLabel text={lang === "id" ? "PENGATURAN PER APLIKASI" : "PER-APP CHAT ALERTS"} />
+                    <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+                      {appRows.map(({ key, name, color }) => {
+                        const rule = nCfg[key];
+                        const isExpanded = Boolean(expandedNotifApps[key]);
+                        const patchRule = (p: Partial<typeof rule>) =>
+                          patchNotif({ [key]: { ...rule, ...p } });
+                        const toggleExpand = () =>
+                          setExpandedNotifApps((prev) => ({ ...prev, [key]: !prev[key] }));
+                        return (
+                          <div key={key} style={cardStyle}>
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 10,
+                                padding: "10px 15px",
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={toggleExpand}
+                                style={{
+                                  flex: 1,
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 9,
+                                  background: "transparent",
+                                  border: "none",
+                                  padding: 0,
+                                  color: "inherit",
+                                  cursor: "pointer",
+                                  textAlign: "left",
+                                  minWidth: 0,
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: 10,
+                                    height: 10,
+                                    borderRadius: 99,
+                                    background: color,
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                <span style={{ fontSize: 13, fontWeight: 650 }}>{name}</span>
+                              </button>
+                              <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                                <span
+                                  onClick={toggleExpand}
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontWeight: 600,
+                                    padding: "2px 7px",
+                                    borderRadius: 6,
+                                    background: "var(--seg-bg)",
+                                    border: "1px solid var(--card-border)",
+                                    color: "var(--text-secondary)",
+                                    fontVariantNumeric: "tabular-nums",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  {rule.duration_secs === 0
+                                    ? "Manual"
+                                    : `${rule.duration_secs.toFixed(1)}s`}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={toggleExpand}
+                                  aria-label={isExpanded ? "Collapse" : "Expand"}
+                                  style={{
+                                    width: 22,
+                                    height: 22,
+                                    borderRadius: 6,
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    background: "var(--seg-bg)",
+                                    border: "1px solid var(--card-border)",
+                                    color: "var(--text-secondary)",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  <ChevronDown
+                                    size={13}
+                                    style={{
+                                      transform: isExpanded ? "rotate(180deg)" : "rotate(0deg)",
+                                      transition: "transform 0.18s ease",
+                                    }}
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`mac-toggle ${rule.enabled ? "on" : ""}`}
+                                  onClick={() => patchRule({ enabled: !rule.enabled })}
+                                >
+                                  <span className="mac-toggle-knob" />
+                                </button>
+                              </div>
+                            </div>
+                            {rule.enabled && isExpanded && (
+                              <>
+                                {divider}
+                                <PillSliderRow
+                                  title={lang === "id" ? "Tahan Selama (0 = tutup manual)" : "Auto-Dismiss (0 = manual close)"}
+                                  valueLabel={
+                                    rule.duration_secs === 0
+                                      ? "Manual"
+                                      : `${rule.duration_secs.toFixed(1)}s`
+                                  }
+                                  min={0}
+                                  max={15}
+                                  step={0.5}
+                                  value={rule.duration_secs}
+                                  onChange={(v) => patchRule({ duration_secs: Math.round(v * 2) / 2 })}
+                                />
+                                {key !== "calls" && (
+                                  <>
+                                    {divider}
+                                    <RowToggle
+                                      title={lang === "id" ? "Sembunyikan Banner Bawaan Windows" : "Hide Native Windows Banner"}
+                                      checked={rule.suppress_native_banner}
+                                      onChange={(v) => patchRule({ suppress_native_banner: v })}
+                                    />
+                                  </>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <SectionLabel text={tr(lang, "sec.alerts")} />
+                    <div style={cardStyle}>
+                      <RowToggle
+                        title={tr(lang, "sound.showHud")}
+                        desc={tr(lang, "sound.showHudDesc")}
+                        checked={config.notch.show_sound_hud ?? true}
+                        onChange={(v) => saveConfig({ ...config, notch: { ...config.notch, show_sound_hud: v } })}
+                      />
+                      {divider}
+                      <RowToggle
+                        title={tr(lang, "display.showHud")}
+                        desc={tr(lang, "display.showHudDesc")}
+                        checked={config.notch.show_brightness_hud ?? true}
+                        onChange={(v) => saveConfig({ ...config, notch: { ...config.notch, show_brightness_hud: v } })}
+                      />
+                      {divider}
+                      <RowToggle
+                        title={tr(lang, "di.batteryHud")}
+                        desc={tr(lang, "di.batteryHudDesc")}
+                        checked={config.notch.show_battery_hud ?? true}
+                        onChange={(v) => saveConfig({ ...config, notch: { ...config.notch, show_battery_hud: v } })}
+                      />
+                      {divider}
+                      <RowToggle
+                        title={tr(lang, "di.lowBatteryHud")}
+                        desc={tr(lang, "di.lowBatteryHudDesc")}
+                        checked={config.notch.show_low_battery_hud ?? true}
+                        onChange={(v) => saveConfig({ ...config, notch: { ...config.notch, show_low_battery_hud: v } })}
+                      />
+                      {divider}
+                      <RowToggle
+                        title={tr(lang, "di.screenshotHud")}
+                        desc={tr(lang, "di.screenshotHudDesc")}
+                        checked={config.notch.show_screenshot_hud ?? true}
+                        onChange={(v) => saveConfig({ ...config, notch: { ...config.notch, show_screenshot_hud: v } })}
+                      />
+                      {divider}
+                      <RowToggle
+                        title={tr(lang, "di.hideNativeOsd")}
+                        desc={tr(lang, "di.hideNativeOsdDesc")}
+                        checked={config.notch.hide_native_osd ?? true}
+                        onChange={(v) => saveConfig({ ...config, notch: { ...config.notch, hide_native_osd: v } })}
+                      />
+                    </div>
+                  </>
+                );
+              })()}
+
+              {/* --- TAB: GAMING MODE --- */}
+              {tab === "gaming" && (() => {
+                const gCfg = config.gaming ?? {
+                  enabled: false,
+                  show_media_and_lyrics: true,
+                  show_notifications: true,
+                  custom_games: [],
+                };
+                const liveActive = !!(tick?.gaming_active ?? gamingStatus?.active) && gCfg.enabled;
+                const liveGame = tick?.active_game_name ?? gamingStatus?.game_name;
+                const addCustomGame = () => {
+                  const cleaned = newGameExe.trim();
+                  if (!cleaned) return;
+                  const normalized = cleaned.toLowerCase().endsWith(".exe") ? cleaned : `${cleaned}.exe`;
+                  if (gCfg.custom_games.some((x) => x.toLowerCase() === normalized.toLowerCase())) {
+                    setNewGameExe("");
+                    return;
+                  }
+                  saveConfig({
+                    ...config,
+                    gaming: {
+                      ...gCfg,
+                      custom_games: [...gCfg.custom_games, normalized],
+                    },
+                  });
+                  setNewGameExe("");
+                };
+                return (
+                  <>
+                    {/* Live Status Card */}
+                    <div
+                      style={{
+                        ...cardStyle,
+                        padding: "13px 15px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        borderColor: liveActive ? "rgba(48, 209, 88, 0.55)" : undefined,
+                        background: liveActive ? "rgba(48, 209, 88, 0.14)" : cardStyle.background,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <div
+                          style={{
+                            width: 10,
+                            height: 10,
+                            borderRadius: 99,
+                            background: !gCfg.enabled
+                              ? "rgba(142,142,147,0.7)"
+                              : liveActive
+                                ? "#30D158"
+                                : "#FFD60A",
+                          }}
+                        />
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 700 }}>
+                            {!gCfg.enabled
+                              ? tr(lang, "gaming.statusOff")
+                              : liveActive
+                                ? `${tr(lang, "gaming.statusActive")}${liveGame ? ` • ${liveGame}` : ""}`
+                                : tr(lang, "gaming.statusIdle")}
+                          </div>
+                          <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+                            {tr(lang, "gaming.enableDesc")}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={cardStyle}>
+                      <RowToggle
+                        title={tr(lang, "gaming.enable")}
+                        desc={tr(lang, "gaming.enableDesc")}
+                        checked={gCfg.enabled}
+                        onChange={(v) => saveConfig({ ...config, gaming: { ...gCfg, enabled: v } })}
+                      />
+                      {divider}
+                      <RowToggle
+                        title={tr(lang, "gaming.mediaLyrics")}
+                        desc={tr(lang, "gaming.mediaLyricsDesc")}
+                        checked={gCfg.show_media_and_lyrics}
+                        onChange={(v) => saveConfig({ ...config, gaming: { ...gCfg, show_media_and_lyrics: v } })}
+                      />
+                      {divider}
+                      <RowToggle
+                        title={tr(lang, "gaming.notifs")}
+                        desc={tr(lang, "gaming.notifsDesc")}
+                        checked={gCfg.show_notifications}
+                        onChange={(v) => saveConfig({ ...config, gaming: { ...gCfg, show_notifications: v } })}
+                      />
+                    </div>
+
+                    <SectionLabel text={tr(lang, "gaming.customTitle")} />
+                    <div style={cardStyle}>
+                      <div style={{ padding: "11px 15px", display: "flex", gap: 8, alignItems: "center" }}>
+                        <input
+                          value={newGameExe}
+                          onChange={(e) => setNewGameExe(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") addCustomGame();
+                          }}
+                          placeholder={tr(lang, "gaming.customPlaceholder")}
+                          style={{
+                            flex: 1,
+                            padding: "6px 10px",
+                            borderRadius: 8,
+                            background: "var(--seg-bg)",
+                            border: "1px solid var(--card-border)",
+                            fontSize: 12,
+                            color: "var(--text-primary)",
+                          }}
+                        />
+                        <button
+                          onClick={addCustomGame}
+                          className="glass-pill-btn active"
+                          style={{ fontSize: 11.5, padding: "6px 12px", flexShrink: 0 }}
+                        >
+                          <Plus size={12} /> {tr(lang, "gaming.add")}
+                        </button>
+                      </div>
+                      {gCfg.custom_games.length === 0 ? (
+                        <div style={{ padding: "0 15px 12px", fontSize: 11, color: "var(--text-secondary)" }}>
+                          {tr(lang, "gaming.customEmpty")}
+                        </div>
+                      ) : (
+                        gCfg.custom_games.map((exe) => (
+                          <React.Fragment key={exe}>
+                            {divider}
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 15px" }}>
+                              <span style={{ fontSize: 12.5, fontWeight: 500 }}>{exe}</span>
+                              <button
+                                onClick={() =>
+                                  saveConfig({
+                                    ...config,
+                                    gaming: {
+                                      ...gCfg,
+                                      custom_games: gCfg.custom_games.filter((x) => x !== exe),
+                                    },
+                                  })
+                                }
+                                style={{ color: "#FF6961", padding: 4 }}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </React.Fragment>
+                        ))
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
+
               {/* --- TAB 5: SAFETY & CRASH --- */}
               {tab === "safety" && (
                 <>
@@ -2290,7 +3835,7 @@ export const SettingsWindow: React.FC = () => {
                   </div>
                   <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: "-0.02em" }}>Yangitu</div>
                   <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                    Yangini • v{about?.yangitu_version ?? "1.2.0"}
+                    Yangini • v{about?.yangitu_version ?? "1.3.0"}
                   </div>
                   {updateInfo?.has_update && (
                     <div
@@ -2358,7 +3903,7 @@ export const SettingsWindow: React.FC = () => {
                       <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
                         {updateInfo.error
                           ? updateInfo.error
-                          : `${tr(lang, "update.upToDate")} • v${about?.yangitu_version ?? "1.2.0"}`}
+                          : `${tr(lang, "update.upToDate")} • v${about?.yangitu_version ?? "1.3.0"}`}
                       </span>
                     )}
                   </div>
@@ -2375,6 +3920,15 @@ export const SettingsWindow: React.FC = () => {
                   >
                     {[
                       ["Device", about?.hostname ?? "—"],
+                      [
+                        "Display",
+                        (() => {
+                          const m = tick?.monitor ?? monitorInfo;
+                          return m
+                            ? `${m.physical_w}×${m.physical_h} (${m.tier}) • ${Math.round(m.scale_factor * 100)}% DPI`
+                            : "—";
+                        })(),
+                      ],
                       ["Processor", `${about?.cpu_brand ?? "—"} (${about?.cpu_cores ?? 0} cores)`],
                       ["Memory", `${(about?.total_ram_gb ?? 0).toFixed(1)} GB`],
                       ["Windows", about?.os_version ?? "Windows 11"],
@@ -2395,8 +3949,212 @@ export const SettingsWindow: React.FC = () => {
               )}
               </div>
             </div>
+
+            {/* Sticky Save / Discard Confirmation Bar */}
+            {(isDirty || savedToast) && (
+              <div
+                className="anim-pop-in"
+                style={{
+                  flexShrink: 0,
+                  padding: "10px 20px",
+                  borderTop: "1px solid var(--separator)",
+                  background: isLiquidGlass ? "rgba(10, 14, 24, 0.56)" : "var(--glass-bg-elevated)",
+                  backdropFilter: "blur(20px)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                }}
+              >
+                <span style={{ fontSize: 12.2, fontWeight: 600, color: savedToast && !isDirty ? "#30D158" : "var(--text-primary)" }}>
+                  {isDirty ? tr(lang, "settings.unsaved") : `✓ ${tr(lang, "settings.saved")}`}
+                </span>
+                {isDirty && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <button
+                      className="glass-pill-btn"
+                      style={{ fontSize: 11.8, padding: "6px 13px" }}
+                      onClick={discardDraft}
+                    >
+                      {tr(lang, "settings.discard")}
+                    </button>
+                    <button
+                      className="glass-pill-btn active"
+                      style={{
+                        fontSize: 11.8,
+                        padding: "6px 15px",
+                        background: "#0A84FF",
+                        borderColor: "rgba(255,255,255,0.34)",
+                        color: "#FFFFFF",
+                        fontWeight: 700,
+                      }}
+                      disabled={saving}
+                      onClick={commitDraft}
+                    >
+                      {tr(lang, "settings.saveChanges")}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Unsaved Changes Warning Modal */}
+        {showUnsavedModal && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              background: "rgba(0,0,0,0.48)",
+              backdropFilter: "blur(8px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 80,
+              borderRadius: 22,
+            }}
+          >
+            <div
+              className="anim-pop-in"
+              style={{
+                width: 368,
+                padding: "20px 22px 18px",
+                borderRadius: 18,
+                background: "rgba(24, 28, 38, 0.96)",
+                border: "1px solid rgba(255,255,255,0.22)",
+                boxShadow: "0 24px 60px rgba(0,0,0,0.56)",
+                color: "#FFFFFF",
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                textAlign: "center",
+              }}
+            >
+              <div style={{ fontSize: 15.5, fontWeight: 700 }}>
+                {tr(lang, "settings.unsavedTitle")}
+              </div>
+              <div style={{ fontSize: 12.2, color: "rgba(255,255,255,0.74)", lineHeight: 1.45 }}>
+                {tr(lang, "settings.unsavedDesc")}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 7, marginTop: 6 }}>
+                <button
+                  className="glass-pill-btn active"
+                  style={{
+                    justifyContent: "center",
+                    padding: "8px 14px",
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    background: "#0A84FF",
+                    color: "#FFFFFF",
+                    borderColor: "rgba(255,255,255,0.3)",
+                  }}
+                  onClick={async () => {
+                    await persistConfig(config);
+                    forceClose();
+                  }}
+                >
+                  {tr(lang, "settings.saveClose")}
+                </button>
+                <button
+                  className="glass-pill-btn"
+                  style={{
+                    justifyContent: "center",
+                    padding: "8px 14px",
+                    fontSize: 12.5,
+                    color: "#FF6961",
+                  }}
+                  onClick={() => {
+                    discardDraft();
+                    forceClose();
+                  }}
+                >
+                  {tr(lang, "settings.discardClose")}
+                </button>
+                <button
+                  className="glass-pill-btn"
+                  style={{
+                    justifyContent: "center",
+                    padding: "7px 14px",
+                    fontSize: 12.2,
+                  }}
+                  onClick={() => setShowUnsavedModal(false)}
+                >
+                  {tr(lang, "settings.cancel")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {showQuitModal && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              zIndex: 100,
+              background: "rgba(0, 0, 0, 0.56)",
+              backdropFilter: "blur(8px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 20,
+            }}
+          >
+            <div
+              className="anim-pop-in"
+              style={{
+                width: 368,
+                padding: "20px 22px 18px",
+                borderRadius: 18,
+                background: "rgba(24, 28, 38, 0.96)",
+                border: "1px solid rgba(255,255,255,0.22)",
+                boxShadow: "0 24px 60px rgba(0,0,0,0.56)",
+                color: "#FFFFFF",
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                textAlign: "center",
+              }}
+            >
+              <div style={{ fontSize: 15.5, fontWeight: 700 }}>
+                {tr(lang, "quit.title")}
+              </div>
+              <div style={{ fontSize: 12.2, color: "rgba(255,255,255,0.74)", lineHeight: 1.45 }}>
+                {tr(lang, "quit.desc")}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 7, marginTop: 6 }}>
+                <button
+                  className="glass-pill-btn active"
+                  style={{
+                    justifyContent: "center",
+                    padding: "8px 14px",
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    background: "#FF453A",
+                    color: "#FFFFFF",
+                    borderColor: "rgba(255,255,255,0.28)",
+                  }}
+                  onClick={() => {
+                    api.quitYangitu().catch(() => {});
+                  }}
+                >
+                  {tr(lang, "quit.confirm")}
+                </button>
+                <button
+                  className="glass-pill-btn"
+                  style={{
+                    justifyContent: "center",
+                    padding: "7px 14px",
+                    fontSize: 12.2,
+                  }}
+                  onClick={() => setShowQuitModal(false)}
+                >
+                  {tr(lang, "settings.cancel")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </GlassSurface>
     </div>
   );

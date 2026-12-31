@@ -1,5 +1,5 @@
 #define MyAppName "Yangitu"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "pockysman"
 #define MyAppURL "https://github.com/pockysman/yangitu"
 #define MyAppExeName "yangitu.exe"
@@ -33,6 +33,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional options:"
 Name: "autostart"; Description: "Start Yangitu automatically with Windows"; GroupDescription: "Additional options:"; Flags: unchecked
+Name: "autohidetaskbar"; Description: "Enable Windows 'Automatically hide the taskbar'"; GroupDescription: "Additional options:"
 
 [Files]
 Source: "..\dist-app\yangitu.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -49,7 +50,8 @@ Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Yangitu"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--open-settings"; Description: "Open {#MyAppName} Settings"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--open-settings --enable-autohide-taskbar"; Description: "Open {#MyAppName} Settings"; Flags: nowait postinstall skipifsilent; Tasks: autohidetaskbar
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--open-settings"; Description: "Open {#MyAppName} Settings"; Flags: nowait postinstall skipifsilent; Tasks: not autohidetaskbar
 
 [UninstallRun]
 Filename: "{app}\Restore-Windows-Taskbar.bat"; Flags: runhidden skipifdoesntexist; RunOnceId: "RestoreTaskbar"

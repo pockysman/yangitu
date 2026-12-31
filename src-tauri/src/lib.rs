@@ -2,6 +2,7 @@ mod app_tracker;
 mod audio_mixer;
 mod config;
 mod crash_reporter;
+mod gaming_mode;
 mod gcal_sync;
 mod icon_extractor;
 mod lyrics;
@@ -22,9 +23,11 @@ mod win32_shell;
 
 use app_tracker::{
     close_window, discover_installed_apps, focus_window, get_foreground_app_name,
-    list_running_apps, InstalledApp, RunningApp,
+    list_app_window_previews, list_running_apps, AppWindowPreview, InstalledApp, RunningApp,
 };
-use config::{load_config, save_config, AppointmentItem, YangituConfig, PinnedApp, ShelfItem};
+use config::{
+    load_config, save_config, AppointmentItem, PinnedApp, ShelfItem, StickyNoteItem, YangituConfig,
+};
 use icon_extractor::get_file_icon_data_url;
 use media_smtc::{get_current_media, media_action, seek_media, MediaInfo};
 use social_notif::NotifHistoryItem;
@@ -49,22 +52,82 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use wallpaper::get_wallpaper_info;
 use win32_shell::{
     animate_close_window, animate_minimize_window, animate_restore_window,
-    configure_overlay_window, disable_dwm_window_frame, empty_recycle_bin,
+    apply_messaging_banner_suppression, build_monitor_metrics, configure_overlay_window,
+    disable_dwm_window_frame, empty_recycle_bin,
     enable_native_minimize_animation, enforce_taskbar_hidden_if_needed, get_autostart_enabled,
     get_cursor_pos_phys, get_primary_screen_phys, get_recycle_bin_info, hide_window_native,
-    is_foreground_covering_top_right, is_foreground_fullscreen_or_maximized_near_bottom,
+    is_foreground_covering_edge, is_foreground_fullscreen_or_maximized_near_bottom,
     is_foreground_yangitu, is_window_foreground, is_window_minimized,
-    open_windows_start_menu, pick_file_dialog, restore_focus_dnd, restore_native_osd_windows,
-    restore_taskbar_emergency, set_autostart_enabled, set_focus_dnd, set_osd_suppress_active,
+    open_windows_start_menu, pick_file_dialog,
+    restore_taskbar_emergency, restore_taskbar_on_quit, set_autostart_enabled, set_focus_dnd, set_osd_suppress_active,
     set_power_banner_suppressed, set_taskbar_hidden, set_volume_hook_active,
-    set_whatsapp_banner_suppressed, set_screenshot_banner_suppressed, shell_open,
+    set_screenshot_banner_suppressed, set_windows_taskbar_autohide,
+    shell_open,
     show_window_no_activate,
     start_osd_win_event_hook, start_volume_key_hook, suppress_native_volume_brightness_osd,
-    system_power_action, trim_process_tree_memory, RecycleBinInfo, TaskbarGuard,
+    system_power_action, trim_process_tree_memory, MonitorMetrics, RecycleBinInfo, TaskbarGuard,
 };
 
-const NOTCH_CANVAS_W: f64 = 480.0;
-const NOTCH_CANVAS_H: f64 = 228.0;
+const NOTCH_CANVAS_W: f64 = 620.0;
+const NOTCH_CANVAS_H: f64 = 244.0;
+
+fn compute_status_pills_rect(
+    sx: f64,
+    sy: f64,
+    sw: f64,
+    sh: f64,
+    wb: f64,
+    hide_tb: bool,
+    position: &str,
+    desired_w: f64,
+) -> (f64, f64, f64, f64) {
+    let pw = desired_w.min((sw - 20.0).max(200.0));
+    let ph = 64.0;
+    let is_left = position.ends_with("left");
+    let is_bottom = position.starts_with("bottom");
+    let x = if is_left {
+        sx + 10.0
+    } else {
+        sx + sw - pw - 10.0
+    };
+    let y = if is_bottom {
+        let anchor = if hide_tb { sy + sh } else { sy + wb.min(sh) };
+        (anchor - ph).max(sy)
+    } else {
+        sy
+    };
+    (x, y, pw, ph)
+}
+
+fn effective_primary_pills_pos(cfg: &YangituConfig) -> String {
+    if cfg.status_pills_split {
+        if cfg.status_pills_split_edge == "bottom" {
+            "bottom-right".to_string()
+        } else {
+            "top-right".to_string()
+        }
+    } else {
+        cfg.status_pills_position.clone()
+    }
+}
+
+fn effective_left_pills_pos(cfg: &YangituConfig) -> String {
+    if cfg.status_pills_split_edge == "bottom" {
+        "bottom-left".to_string()
+    } else {
+        "top-left".to_string()
+    }
+}
+
+fn pill_owner_pos(cfg: &YangituConfig, pill_id: &str) -> String {
+    if cfg.status_pills_split {
+        if cfg.status_pills_left_items.iter().any(|x| x == pill_id) {
+            return effective_left_pills_pos(cfg);
+        }
+        return effective_primary_pills_pos(cfg);
+    }
+    cfg.status_pills_position.clone()
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HudEvent {
@@ -97,6 +160,10 @@ pub struct AppState {
     pub gcal_events: Arc<Mutex<Vec<AppointmentItem>>>,
     pub notif_history: Arc<Mutex<Vec<NotifHistoryItem>>>,
     pub update_info: Arc<Mutex<updater::UpdateInfo>>,
+    pub gaming_status: Arc<Mutex<gaming_mode::GamingStatus>>,
+    pub dock_hitbox: Arc<Mutex<(f64, f64, f64)>>, // (shelf_w, shelf_h, bottom_margin)
+    pub dock_popup_hitbox: Arc<Mutex<Option<(f64, f64, f64, f64)>>>, // (x, y, w, h) relative to dock window
+    pub monitor_metrics: Arc<Mutex<MonitorMetrics>>,
 }
 
 impl Default for StateTick {
@@ -110,6 +177,8 @@ impl Default for StateTick {
                 mem_used_gb: 0.0,
                 mem_total_gb: 16.0,
                 mem_percent: 0.0,
+                gpu_percent: 0.0,
+                gpu_name: String::new(),
                 disk_used_gb: 0.0,
                 disk_total_gb: 256.0,
                 disk_percent: 0.0,
@@ -134,6 +203,10 @@ impl Default for StateTick {
             wifi_connected: false,
             wifi_signal: 0,
             dock_should_autohide: false,
+            fullscreen_active: false,
+            gaming_active: false,
+            active_game_name: None,
+            monitor: MonitorMetrics::default(),
             dominant_rgb: [10, 132, 255],
             dominant_hex: "#0A84FF".into(),
         }
@@ -152,6 +225,10 @@ pub struct StateTick {
     pub wifi_connected: bool,
     pub wifi_signal: u8,
     pub dock_should_autohide: bool,
+    pub fullscreen_active: bool,
+    pub gaming_active: bool,
+    pub active_game_name: Option<String>,
+    pub monitor: MonitorMetrics,
     pub dominant_rgb: [u8; 3],
     pub dominant_hex: String,
 }
@@ -286,14 +363,51 @@ pub fn ensure_window(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
             )
         }
         "status-pills" => {
-            let pw = 570.0f64.min((sw - 20.0).max(240.0));
-            let ph = 64.0;
+            let pos = effective_primary_pills_pos(&cur_cfg);
+            let target_w = if cur_cfg.status_pills_split { 460.0 } else { 570.0 };
+            let (px, py, pw, ph) = compute_status_pills_rect(
+                sx,
+                sy,
+                sw,
+                sh,
+                wb,
+                cur_cfg.dock.hide_windows_taskbar,
+                &pos,
+                target_w,
+            );
             build_shell_window(
                 app,
                 "status-pills",
                 "Yangitu Status Pills",
-                sx + sw - pw - 10.0,
+                px,
+                py,
+                pw,
+                ph,
+                true,
+                true,
+                true,
+                false,
+                false,
+            )
+        }
+        "status-pills-left" => {
+            let pos = effective_left_pills_pos(&cur_cfg);
+            let (px, py, pw, ph) = compute_status_pills_rect(
+                sx,
                 sy,
+                sw,
+                sh,
+                wb,
+                cur_cfg.dock.hide_windows_taskbar,
+                &pos,
+                420.0,
+            );
+            build_shell_window(
+                app,
+                "status-pills-left",
+                "Yangitu Status Pills Left",
+                px,
+                py,
                 pw,
                 ph,
                 true,
@@ -339,6 +453,26 @@ pub fn ensure_window(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
                 sy + top_offset + 38.0,
                 vw,
                 vh,
+                true,
+                true,
+                false,
+                false,
+                false,
+            )
+        }
+        "system-popover" => {
+            let sw_pop = 286.0f64.min((sw - 20.0).max(240.0));
+            let sh_pop = 264.0f64.min((sh - 80.0).max(220.0));
+            let top_offset = (cur_cfg.notch.top_offset as f64).clamp(0.0, 24.0);
+            let px = (sx + sw - sw_pop - 140.0).max(sx + 10.0);
+            build_shell_window(
+                app,
+                "system-popover",
+                "Yangitu System Monitor",
+                px,
+                sy + top_offset + 38.0,
+                sw_pop,
+                sh_pop,
                 true,
                 true,
                 false,
@@ -499,6 +633,16 @@ pub fn ensure_window(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
     res.ok()
 }
 
+fn primary_monitor_metrics(app: &AppHandle) -> MonitorMetrics {
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let scale = mon.scale_factor();
+        let sz = mon.size();
+        return build_monitor_metrics(sz.width, sz.height, scale);
+    }
+    let (pw, ph) = get_primary_screen_phys();
+    build_monitor_metrics(pw.max(640) as u32, ph.max(480) as u32, 1.0)
+}
+
 fn compute_dock_geometry(
     sw: f64,
     sh: f64,
@@ -506,18 +650,27 @@ fn compute_dock_geometry(
     cfg: &YangituConfig,
     total_items: usize,
 ) -> (f64, f64, f64, f64) {
+    let ui_scale = if cfg.auto_scale_monitor {
+        win32_shell::compute_auto_ui_scale(sw, sh).clamp(0.90, 1.32)
+    } else {
+        1.0
+    };
     let item_count = total_items.max(4) as f64;
     let max_avail_w = (sw - 24.0).max(250.0);
     // Dynamically shrink effective icon size when many apps are open so the Dock never overflows
-    let fit_icon = ((max_avail_w - 128.0) / item_count - 8.0).clamp(24.0, 56.0);
-    let eff_icon = (cfg.dock.icon_size as f64).clamp(28.0, 56.0).min(fit_icon);
+    let fit_icon = ((max_avail_w - 128.0) / item_count - 8.0).clamp(24.0, 68.0);
+    let eff_icon = ((cfg.dock.icon_size as f64) * ui_scale)
+        .clamp(28.0, 68.0)
+        .min(fit_icon);
     let slot = eff_icon + 8.0;
-    let raw_w = item_count * slot + 128.0;
-    let w = raw_w.clamp(280.0, max_avail_w);
+    let raw_w = item_count * slot + 160.0;
+    let w = raw_w.clamp(320.0, max_avail_w);
     let margin = (cfg.dock.bottom_margin as f64).clamp(0.0, 32.0);
-    // Generous headroom above dock shelf for magnification zoom + floating tooltip (zero clipping!)
+    // Headroom for hover magnification + live window preview strip (actual hit-test uses strict dock_hitbox!)
     let mag = cfg.dock.magnification.clamp(1.0, 2.0) as f64;
-    let h = (eff_icon * mag + (mag - 1.0) * 18.0 + 92.0 + margin).clamp(136.0, 224.0);
+    let preview_headroom = 232.0;
+    let h = (eff_icon * mag + (mag - 1.0) * 18.0 + preview_headroom + margin)
+        .clamp(152.0, (sh * 0.48).clamp(260.0, 360.0));
     let x = ((sw - w) / 2.0).max(0.0);
     let bottom_anchor = if cfg.dock.hide_windows_taskbar {
         sh
@@ -581,9 +734,12 @@ pub fn schedule_open_window(
                 if lbl == "wifi-popover" {
                     let _ = app_mt.emit("yangitu:wifi-popover-state", true);
                 }
+                if lbl == "system-popover" {
+                    let _ = app_mt.emit("yangitu:system-popover-state", true);
+                }
                 if matches!(
                     lbl.as_str(),
-                    "settings" | "spotlight" | "control-center" | "tray-popover" | "usb-popover" | "power-popover" | "volume-popover" | "wifi-popover"
+                    "settings" | "spotlight" | "control-center" | "tray-popover" | "usb-popover" | "power-popover" | "volume-popover" | "wifi-popover" | "system-popover"
                 ) {
                     let _ = win.set_focus();
                 }
@@ -614,6 +770,9 @@ pub fn schedule_destroy_window(app: AppHandle, label: String) {
     }
     if label == "wifi-popover" {
         let _ = app.emit("yangitu:wifi-popover-state", false);
+    }
+    if label == "system-popover" {
+        let _ = app.emit("yangitu:system-popover-state", false);
     }
     if let Some(win) = app.get_webview_window(&label) {
         let _ = win.hide();
@@ -654,11 +813,13 @@ pub fn schedule_toggle_window(app: AppHandle, label: String) {
                     | "menubar"
                     | "widgets"
                     | "status-pills"
+                    | "status-pills-left"
                     | "tray-popover"
                     | "usb-popover"
                     | "power-popover"
                     | "volume-popover"
                     | "wifi-popover"
+                    | "system-popover"
             ) {
                 schedule_destroy_window(app, label);
             } else {
@@ -747,11 +908,11 @@ pub fn reposition_notch(app: &AppHandle, state: &AppState) {
             (204.0, 34.0)
         } else {
             let eff_w = if mode == "lyrics" {
-                width_hint.unwrap_or(280.0).clamp(240.0, 456.0)
+                width_hint.unwrap_or(220.0).clamp(124.0, 604.0)
             } else {
                 width_hint.unwrap_or(224.0).clamp(180.0, 280.0)
             };
-            let eff_h = if mode == "lyrics" { 42.0 } else { 32.0 };
+            let eff_h = if mode == "lyrics" { 52.0 } else { 32.0 };
             (eff_w, eff_h * (0.94 + (scale - 1.0) * 0.25).clamp(0.9, 1.1))
         }
     } else if is_auto_hidden_sensor {
@@ -770,58 +931,112 @@ pub fn reposition_notch(app: &AppHandle, state: &AppState) {
 }
 
 pub fn reposition_status_pills(app: &AppHandle, state: &AppState) {
-    let (sx, sy, sw, _, _) = primary_logical_size(app);
-    let top_offset = state
+    let (sx, sy, sw, sh, wb) = primary_logical_size(app);
+    let cfg = state
         .config
         .lock()
-        .map(|c| (c.notch.top_offset as f64).clamp(0.0, 24.0))
-        .unwrap_or(8.0);
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let top_offset = (cfg.notch.top_offset as f64).clamp(0.0, 24.0);
+    let primary_pos = effective_primary_pills_pos(&cfg);
+    let primary_w = if cfg.status_pills_split { 460.0 } else { 570.0 };
     if let Some(win) = app.get_webview_window("status-pills") {
-        let pw = 570.0f64.min((sw - 20.0).max(240.0));
-        let _ = win.set_size(LogicalSize::new(pw, 64.0));
-        let _ = win.set_position(LogicalPosition::new(sx + sw - pw - 10.0, sy));
+        let (px, py, pw, ph) = compute_status_pills_rect(
+            sx,
+            sy,
+            sw,
+            sh,
+            wb,
+            cfg.dock.hide_windows_taskbar,
+            &primary_pos,
+            primary_w,
+        );
+        let _ = win.set_size(LogicalSize::new(pw, ph));
+        let _ = win.set_position(LogicalPosition::new(px, py));
     }
+    if let Some(win) = app.get_webview_window("status-pills-left") {
+        let left_pos = effective_left_pills_pos(&cfg);
+        let (px, py, pw, ph) = compute_status_pills_rect(
+            sx,
+            sy,
+            sw,
+            sh,
+            wb,
+            cfg.dock.hide_windows_taskbar,
+            &left_pos,
+            420.0,
+        );
+        let _ = win.set_size(LogicalSize::new(pw, ph));
+        let _ = win.set_position(LogicalPosition::new(px, py));
+    }
+
+    let anchor_popover = |win: &WebviewWindow, pill_id: &str, pw: f64, ph: f64, x_inset: f64| {
+        let pos = pill_owner_pos(&cfg, pill_id);
+        let is_left = pos.ends_with("left");
+        let is_bottom = pos.starts_with("bottom");
+        let x = if is_left {
+            (sx + 10.0 + x_inset).min((sx + sw - pw - 10.0).max(sx + 10.0))
+        } else {
+            (sx + sw - pw - 10.0 - x_inset).max(sx + 10.0)
+        };
+        let y = if is_bottom {
+            let anchor = if cfg.dock.hide_windows_taskbar {
+                sy + sh
+            } else {
+                sy + wb.min(sh)
+            };
+            (anchor - ph - 46.0).max(sy + 10.0)
+        } else {
+            sy + top_offset + 38.0
+        };
+        let _ = win.set_size(LogicalSize::new(pw, ph));
+        let _ = win.set_position(LogicalPosition::new(x, y));
+    };
+
     if let Some(win) = app.get_webview_window("tray-popover") {
         let tw = 320.0f64.min((sw - 20.0).max(240.0));
-        let _ = win.set_position(LogicalPosition::new(sx + sw - tw - 10.0, sy + top_offset + 38.0));
+        let th = 420.0f64.min((sh - 80.0).max(260.0));
+        anchor_popover(&win, "tray", tw, th, 0.0);
     }
     if let Some(win) = app.get_webview_window("usb-popover") {
         let uw = 296.0f64.min((sw - 20.0).max(240.0));
-        let ux = (sx + sw - uw - 140.0).max(sx + 10.0);
-        let _ = win.set_position(LogicalPosition::new(ux, sy + top_offset + 38.0));
+        anchor_popover(&win, "usb", uw, 210.0, 120.0);
     }
     if let Some(win) = app.get_webview_window("power-popover") {
-        let is_classic = state
-            .config
-            .lock()
-            .map(|c| c.power_menu_style == "classic")
-            .unwrap_or(false);
+        let is_classic = cfg.power_menu_style == "classic";
         let (pw, ph) = if is_classic {
             (154.0f64.min((sw - 20.0).max(140.0)), 96.0)
         } else {
             (186.0f64.min((sw - 20.0).max(160.0)), 138.0)
         };
-        let _ = win.set_size(LogicalSize::new(pw, ph));
-        let _ = win.set_position(LogicalPosition::new(sx + sw - pw - 10.0, sy + top_offset + 38.0));
+        anchor_popover(&win, "power", pw, ph, 0.0);
     }
     if let Some(win) = app.get_webview_window("volume-popover") {
         let vw = 316.0f64.min((sw - 20.0).max(240.0));
-        let vx = (sx + sw - vw - 120.0).max(sx + 10.0);
-        let _ = win.set_position(LogicalPosition::new(vx, sy + top_offset + 38.0));
+        let vh = 320.0f64.min((sh - 80.0).max(220.0));
+        anchor_popover(&win, "volume", vw, vh, 100.0);
     }
     if let Some(win) = app.get_webview_window("wifi-popover") {
         let ww = 304.0f64.min((sw - 20.0).max(240.0));
-        let wx = (sx + sw - ww - 160.0).max(sx + 10.0);
-        let _ = win.set_position(LogicalPosition::new(wx, sy + top_offset + 38.0));
+        let wh = 376.0f64.min((sh - 80.0).max(260.0));
+        anchor_popover(&win, "wifi", ww, wh, 140.0);
+    }
+    if let Some(win) = app.get_webview_window("system-popover") {
+        let spw = 286.0f64.min((sw - 20.0).max(240.0));
+        let sph = 264.0f64.min((sh - 80.0).max(220.0));
+        anchor_popover(&win, "system", spw, sph, 120.0);
     }
 }
 
 pub fn apply_config_side_effects(app: &AppHandle, cfg: &YangituConfig) {
     let _ = set_taskbar_hidden(cfg.dock.hide_windows_taskbar);
+    if !cfg.dock.hide_windows_taskbar {
+        set_windows_taskbar_autohide(cfg.dock.auto_hide_windows_taskbar);
+    }
     let _ = set_autostart_enabled(cfg.launch_at_startup);
     set_volume_hook_active(cfg.notch.hide_native_osd && cfg.notch.show_sound_hud);
     set_osd_suppress_active(cfg.notch.hide_native_osd);
-    set_whatsapp_banner_suppressed(cfg.notch.enabled && cfg.notch.show_whatsapp_hud);
+    apply_messaging_banner_suppression(&cfg.notifications, cfg.notch.enabled);
     set_screenshot_banner_suppressed(cfg.notch.enabled && cfg.notch.show_screenshot_hud);
     set_power_banner_suppressed(cfg.notch.enabled && cfg.notch.show_low_battery_hud);
     crash_reporter::update_active_crash_cfg(cfg.crash_reporting.clone());
@@ -856,8 +1071,18 @@ pub fn apply_config_side_effects(app: &AppHandle, cfg: &YangituConfig) {
 
     if cfg.status_pills_enabled {
         schedule_open_window(app.clone(), "status-pills".into(), None);
-    } else if app.get_webview_window("status-pills").is_some() {
-        schedule_destroy_window(app.clone(), "status-pills".into());
+        if cfg.status_pills_split {
+            schedule_open_window(app.clone(), "status-pills-left".into(), None);
+        } else if app.get_webview_window("status-pills-left").is_some() {
+            schedule_destroy_window(app.clone(), "status-pills-left".into());
+        }
+    } else {
+        if app.get_webview_window("status-pills").is_some() {
+            schedule_destroy_window(app.clone(), "status-pills".into());
+        }
+        if app.get_webview_window("status-pills-left").is_some() {
+            schedule_destroy_window(app.clone(), "status-pills-left".into());
+        }
     }
     let _ = app.emit("yangitu:status-pills-visible", cfg.status_pills_enabled);
 
@@ -1089,6 +1314,34 @@ fn unpin_app_from_dock(
     Ok(cfg)
 }
 
+pub(crate) fn reorder_pinned_apps_vec(pinned: &mut Vec<PinnedApp>, ordered_ids: &[String]) {
+    let mut next: Vec<PinnedApp> = Vec::with_capacity(pinned.len());
+    for target in ordered_ids {
+        if let Some(pos) = pinned
+            .iter()
+            .position(|p| p.id == *target || p.path.eq_ignore_ascii_case(target))
+        {
+            next.push(pinned.remove(pos));
+        }
+    }
+    next.append(pinned);
+    *pinned = next;
+}
+
+#[tauri::command]
+fn reorder_dock_pinned_apps(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    ordered_ids: Vec<String>,
+) -> Result<YangituConfig, String> {
+    let mut cfg = state.config.lock().unwrap().clone();
+    reorder_pinned_apps_vec(&mut cfg.dock.pinned_apps, &ordered_ids);
+    save_config(&cfg)?;
+    *state.config.lock().unwrap() = cfg.clone();
+    apply_config_side_effects(&app, &cfg);
+    Ok(cfg)
+}
+
 #[tauri::command]
 fn resize_notch(
     app: AppHandle,
@@ -1190,6 +1443,59 @@ fn resize_dock_to_fit(
     *state.last_dock_items.lock().unwrap() = total_items.max(4);
     reposition_dock(&app, &state);
     Ok(())
+}
+
+#[tauri::command]
+fn set_dock_hitbox(
+    state: tauri::State<'_, AppState>,
+    shelf_w: f64,
+    shelf_h: f64,
+    bottom_margin: f64,
+    popup_rect: Option<[f64; 4]>,
+) {
+    if let Ok(mut hb) = state.dock_hitbox.lock() {
+        *hb = (
+            shelf_w.clamp(120.0, 2400.0),
+            shelf_h.clamp(36.0, 140.0),
+            bottom_margin.clamp(0.0, 48.0),
+        );
+    }
+    if let Ok(mut phb) = state.dock_popup_hitbox.lock() {
+        *phb = popup_rect.map(|r| (r[0], r[1], r[2].max(0.0), r[3].max(0.0)));
+    }
+}
+
+#[tauri::command]
+async fn get_app_window_previews(exe_path: String) -> Vec<AppWindowPreview> {
+    tokio::task::spawn_blocking(move || list_app_window_previews(&exe_path))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn focus_window_by_hwnd(hwnd: isize) -> Result<(), String> {
+    focus_window(hwnd)
+}
+
+#[tauri::command]
+fn get_monitor_metrics(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> MonitorMetrics {
+    let m = primary_monitor_metrics(&app);
+    if let Ok(mut g) = state.monitor_metrics.lock() {
+        *g = m.clone();
+    }
+    m
+}
+
+#[tauri::command]
+fn get_gaming_status(state: tauri::State<'_, AppState>) -> gaming_mode::GamingStatus {
+    state
+        .gaming_status
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1602,9 +1908,7 @@ fn run_system_action(
         }
         "open-windows-start" => open_windows_start_menu(),
         "quit" => {
-            restore_taskbar_emergency();
-            restore_native_osd_windows();
-            restore_focus_dnd();
+            restore_taskbar_on_quit();
             app.exit(0);
             Ok(())
         }
@@ -1673,11 +1977,13 @@ fn hide_window_by_label(app: AppHandle, label: String) {
             | "menubar"
             | "widgets"
             | "status-pills"
+            | "status-pills-left"
             | "tray-popover"
             | "usb-popover"
             | "power-popover"
             | "volume-popover"
             | "wifi-popover"
+            | "system-popover"
     ) {
         schedule_destroy_window(app, label);
     } else if let Some(win) = app.get_webview_window(&label) {
@@ -1734,6 +2040,131 @@ fn toggle_volume_popover(app: AppHandle) {
 #[tauri::command]
 fn toggle_wifi_popover(app: AppHandle) {
     schedule_toggle_window(app, "wifi-popover".into());
+}
+
+#[tauri::command]
+fn toggle_system_popover(app: AppHandle) {
+    schedule_toggle_window(app, "system-popover".into());
+}
+
+#[tauri::command]
+fn save_sticky_note(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: Option<String>,
+    text: String,
+    color: String,
+) -> Result<Vec<StickyNoteItem>, String> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let safe_color = match color.as_str() {
+        "yellow" | "green" | "blue" | "pink" | "purple" => color,
+        _ => "yellow".to_string(),
+    };
+    let next_cfg = {
+        let mut cfg = state.config.lock().map_err(|_| "config lock poisoned")?;
+        let target_id = id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("note-{now_ms}"));
+        if let Some(existing) = cfg.notch.sticky_notes.iter_mut().find(|n| n.id == target_id) {
+            existing.text = text;
+            existing.color = safe_color;
+            existing.updated_at = now_ms;
+        } else {
+            cfg.notch.sticky_notes.insert(
+                0,
+                StickyNoteItem {
+                    id: target_id,
+                    text,
+                    color: safe_color,
+                    updated_at: now_ms,
+                },
+            );
+            if cfg.notch.sticky_notes.len() > 20 {
+                cfg.notch.sticky_notes.truncate(20);
+            }
+        }
+        save_config(&cfg)?;
+        cfg.clone()
+    };
+    let notes = next_cfg.notch.sticky_notes.clone();
+    let _ = app.emit("yangitu:config-updated", next_cfg);
+    Ok(notes)
+}
+
+#[tauri::command]
+fn delete_sticky_note(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<Vec<StickyNoteItem>, String> {
+    let next_cfg = {
+        let mut cfg = state.config.lock().map_err(|_| "config lock poisoned")?;
+        cfg.notch.sticky_notes.retain(|n| n.id != id);
+        save_config(&cfg)?;
+        cfg.clone()
+    };
+    let notes = next_cfg.notch.sticky_notes.clone();
+    let _ = app.emit("yangitu:config-updated", next_cfg);
+    Ok(notes)
+}
+
+#[tauri::command]
+fn nudge_lyrics_offset(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    delta_secs: f32,
+    track_key: Option<String>,
+) -> Result<f32, String> {
+    let next_cfg = {
+        let mut cfg = state.config.lock().map_err(|_| "config lock poisoned")?;
+        let val = if let Some(tk) = track_key.filter(|s| !s.trim().is_empty() && s.trim() != "|") {
+            let cur = cfg
+                .notch
+                .lyrics_track_offsets
+                .get(&tk)
+                .copied()
+                .unwrap_or(cfg.notch.lyrics_offset_secs);
+            let next = (((cur + delta_secs) * 10.0).round() / 10.0).clamp(-30.0, 30.0);
+            cfg.notch.lyrics_track_offsets.insert(tk, next);
+            if cfg.notch.lyrics_track_offsets.len() > 200 {
+                let first = cfg.notch.lyrics_track_offsets.keys().next().cloned();
+                if let Some(k) = first {
+                    cfg.notch.lyrics_track_offsets.remove(&k);
+                }
+            }
+            next
+        } else {
+            let next = (((cfg.notch.lyrics_offset_secs + delta_secs) * 10.0).round() / 10.0)
+                .clamp(-30.0, 30.0);
+            cfg.notch.lyrics_offset_secs = next;
+            next
+        };
+        save_config(&cfg)?;
+        (cfg.clone(), val)
+    };
+    let _ = app.emit("yangitu:config-updated", next_cfg.0);
+    Ok(next_cfg.1)
+}
+
+#[tauri::command]
+fn reset_lyrics_offset(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    track_key: Option<String>,
+) -> Result<(), String> {
+    let next_cfg = {
+        let mut cfg = state.config.lock().map_err(|_| "config lock poisoned")?;
+        if let Some(tk) = track_key.filter(|s| !s.trim().is_empty() && s.trim() != "|") {
+            cfg.notch.lyrics_track_offsets.remove(&tk);
+        } else {
+            cfg.notch.lyrics_offset_secs = 0.0;
+        }
+        save_config(&cfg)?;
+        cfg.clone()
+    };
+    let _ = app.emit("yangitu:config-updated", next_cfg);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1992,7 +2423,7 @@ fn focus_notification_app(app_kind: String) -> Result<(), String> {
 
 #[tauri::command]
 fn quit_yangitu(app: AppHandle) {
-    restore_taskbar_emergency();
+    restore_taskbar_on_quit();
     app.exit(0);
 }
 
@@ -2054,6 +2485,8 @@ fn spawn_state_publisher(
     app: AppHandle,
     cfg_arc: Arc<Mutex<YangituConfig>>,
     tick_arc: Arc<Mutex<StateTick>>,
+    gaming_arc: Arc<Mutex<gaming_mode::GamingStatus>>,
+    monitor_arc: Arc<Mutex<MonitorMetrics>>,
 ) {
     std::thread::spawn(move || {
         #[cfg(windows)]
@@ -2070,22 +2503,118 @@ fn spawn_state_publisher(
         let mut last_wp = get_wallpaper_info();
         let mut last_usb = usb_drives::list_removable_drives();
         let mut last_wifi = wifi_manager::get_wifi_signal_snapshot();
+        let mut last_running_apps: Vec<RunningApp> = Vec::new();
+        let mut last_fg_app = "Finder".to_string();
+        let mut last_gaming_active = false;
+        let mut last_monitor_key: (u32, u32, i32) = (0, 0, 0);
 
         loop {
-            let foreground_app = get_foreground_app_name();
-            let running_apps = list_running_apps();
-            let (auto_hide, hide_tb, show_lyrics) = cfg_arc
+            let (auto_hide, hide_tb, show_lyrics, turbo_now, gaming_enabled, custom_games) = cfg_arc
                 .lock()
-                .map(|c| (c.dock.auto_hide, c.dock.hide_windows_taskbar, c.notch.show_lyrics))
-                .unwrap_or((false, false, true));
-            let dock_should_autohide =
-                auto_hide && is_foreground_fullscreen_or_maximized_near_bottom();
+                .map(|c| {
+                    (
+                        c.dock.auto_hide,
+                        c.dock.hide_windows_taskbar,
+                        c.notch.show_lyrics,
+                        c.turbo_mode,
+                        c.gaming.enabled,
+                        c.gaming.custom_games.clone(),
+                    )
+                })
+                .unwrap_or((false, false, true, false, false, Vec::new()));
+
+            // Auto-detect monitor resolution / DPI changes
+            let mon = primary_monitor_metrics(&app);
+            let mon_key = (
+                mon.physical_w,
+                mon.physical_h,
+                (mon.scale_factor * 100.0).round() as i32,
+            );
+            if mon_key != last_monitor_key {
+                last_monitor_key = mon_key;
+                if let Ok(mut mg) = monitor_arc.lock() {
+                    *mg = mon.clone();
+                }
+                let st = app.state::<AppState>();
+                reposition_dock(&app, &st);
+                reposition_notch(&app, &st);
+                reposition_status_pills(&app, &st);
+                if hide_tb {
+                    enforce_taskbar_hidden_if_needed(true);
+                }
+                let _ = app.emit("yangitu:display-changed", mon.clone());
+            }
+
+            // Detect active game when Gaming Mode is enabled
+            let cur_gaming = if gaming_enabled {
+                gaming_mode::detect_active_game(&custom_games)
+            } else {
+                gaming_mode::GamingStatus::default()
+            };
+            let gaming_active = cur_gaming.active;
+            if let Ok(mut gg) = gaming_arc.lock() {
+                *gg = cur_gaming.clone();
+            }
+            if gaming_active != last_gaming_active {
+                last_gaming_active = gaming_active;
+                let _ = app.emit("yangitu:gaming-status", cur_gaming.clone());
+                if gaming_active {
+                    // Hide desktop overlays immediately and trim memory once on entering game
+                    for pop in [
+                        "tray-popover",
+                        "usb-popover",
+                        "power-popover",
+                        "volume-popover",
+                        "wifi-popover",
+                        "system-popover",
+                    ] {
+                        if app.get_webview_window(pop).is_some() {
+                            schedule_destroy_window(app.clone(), pop.to_string());
+                        }
+                    }
+                    if let Some(dwin) = app.get_webview_window("dock") {
+                        let _ = dwin.set_ignore_cursor_events(true);
+                        hide_window_native(get_hwnd(&dwin));
+                    }
+                    if let Some(pwin) = app.get_webview_window("status-pills") {
+                        let _ = pwin.set_ignore_cursor_events(true);
+                        hide_window_native(get_hwnd(&pwin));
+                    }
+                    if let Some(lwin) = app.get_webview_window("status-pills-left") {
+                        let _ = lwin.set_ignore_cursor_events(true);
+                        hide_window_native(get_hwnd(&lwin));
+                    }
+                    let _ = app.emit("yangitu:status-pills-visible", false);
+                    std::thread::spawn(|| {
+                        trim_process_tree_memory();
+                    });
+                } else {
+                    // Exiting game: immediately restore Dock & Status Pills
+                    if cfg_arc.lock().map(|c| c.dock.enabled).unwrap_or(true) {
+                        if let Some(dwin) = app.get_webview_window("dock") {
+                            show_window_no_activate(get_hwnd(&dwin));
+                            let _ = app.emit("yangitu:dock-reveal", true);
+                        }
+                    }
+                    if cfg_arc.lock().map(|c| c.status_pills_enabled).unwrap_or(true) {
+                        if let Some(pwin) = app.get_webview_window("status-pills") {
+                            let _ = pwin.set_ignore_cursor_events(false);
+                            show_window_no_activate(get_hwnd(&pwin));
+                            let _ = app.emit("yangitu:status-pills-visible", true);
+                        }
+                        if let Some(lwin) = app.get_webview_window("status-pills-left") {
+                            let _ = lwin.set_ignore_cursor_events(false);
+                            show_window_no_activate(get_hwnd(&lwin));
+                        }
+                    }
+                }
+            }
 
             if hide_tb {
                 enforce_taskbar_hidden_if_needed(true);
             }
 
-            // Poll media every 450ms for razor-sharp lyrics & timeline sync
+            // Always poll media & lyrics (works in Normal, Gaming, and Turbo modes)
             let last_media = get_current_media();
             if show_lyrics && last_media.has_session && !last_media.title.trim().is_empty() {
                 lyrics::request_lyrics_async(
@@ -2095,29 +2624,38 @@ fn spawn_state_publisher(
                     last_media.duration_secs,
                 );
             }
-            if tick_count % 4 == 0 {
-                last_usb = usb_drives::list_removable_drives();
-            }
-            if tick_count % 6 == 0 {
-                last_wifi = wifi_manager::get_wifi_signal_snapshot();
-            }
-            let turbo_now = cfg_arc.lock().map(|c| c.turbo_mode).unwrap_or(false);
-            if tick_count % (if turbo_now { 12 } else { 6 }) == 0 {
-                last_telemetry = get_telemetry();
-            }
-            if tick_count % 10 == 0 {
-                last_wp = get_wallpaper_info();
-            }
-            if tick_count % (if turbo_now { 24 } else { 12 }) == 0 {
-                last_bin = get_recycle_bin_info();
-            }
+
+            // In Gaming Mode, skip heavy desktop-only polling so CPU/RAM stay lean for games
+            let dock_should_autohide = if gaming_active {
+                true
+            } else {
+                last_fg_app = get_foreground_app_name();
+                last_running_apps = list_running_apps();
+                if tick_count % 4 == 0 {
+                    last_usb = usb_drives::list_removable_drives();
+                }
+                if tick_count % 6 == 0 {
+                    last_wifi = wifi_manager::get_wifi_signal_snapshot();
+                }
+                if tick_count % (if turbo_now { 12 } else { 6 }) == 0 {
+                    last_telemetry = get_telemetry();
+                }
+                if tick_count % 10 == 0 {
+                    last_wp = get_wallpaper_info();
+                }
+                if tick_count % (if turbo_now { 24 } else { 12 }) == 0 {
+                    last_bin = get_recycle_bin_info();
+                }
+                auto_hide && is_foreground_fullscreen_or_maximized_near_bottom()
+            };
+
             if turbo_now && tick_count % 14 == 0 {
                 trim_process_tree_memory();
             }
 
             let tick = StateTick {
-                foreground_app,
-                running_apps,
+                foreground_app: last_fg_app.clone(),
+                running_apps: last_running_apps.clone(),
                 media: last_media.clone(),
                 telemetry: last_telemetry.clone(),
                 recycle_bin: last_bin.clone(),
@@ -2126,6 +2664,10 @@ fn spawn_state_publisher(
                 wifi_connected: last_wifi.connected,
                 wifi_signal: last_wifi.signal,
                 dock_should_autohide,
+                fullscreen_active: is_foreground_fullscreen_or_maximized_near_bottom() || gaming_active,
+                gaming_active,
+                active_game_name: cur_gaming.game_name.clone(),
+                monitor: mon.clone(),
                 dominant_rgb: last_wp.dominant_rgb,
                 dominant_hex: last_wp.dominant_hex.clone(),
             };
@@ -2135,8 +2677,15 @@ fn spawn_state_publisher(
             }
             let _ = app.emit("yangitu:state-tick", tick);
             tick_count = tick_count.wrapping_add(1);
-            let turbo = cfg_arc.lock().map(|c| c.turbo_mode).unwrap_or(false);
-            std::thread::sleep(Duration::from_millis(if turbo { 750 } else { 450 }));
+            // Balanced 3-tier cadence: Normal (450ms) < Gaming (580ms) < Turbo (750ms)
+            let sleep_ms = if turbo_now {
+                750
+            } else if gaming_active {
+                580
+            } else {
+                450
+            };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
         }
     });
 }
@@ -2358,6 +2907,14 @@ fn spawn_volume_hook_worker(app: AppHandle) {
     });
 }
 
+pub(crate) fn notch_hover_zone(sensitivity: &str) -> (f64, f64) {
+    match sensitivity {
+        "low" => (105.0, 5.0),
+        "high" => (250.0, 32.0),
+        _ => (170.0, 15.0),
+    }
+}
+
 fn spawn_notch_hit_watcher(
     app: AppHandle,
     cfg_arc: Arc<Mutex<YangituConfig>>,
@@ -2379,10 +2936,16 @@ fn spawn_notch_hit_watcher(
                 .flatten()
                 .map(|m| m.scale_factor())
                 .unwrap_or(1.0);
-            let top_offset = cfg_arc
+            let (top_offset, hover_sensitivity) = cfg_arc
                 .lock()
-                .map(|c| (c.notch.top_offset as f64).clamp(0.0, 24.0))
-                .unwrap_or(8.0);
+                .map(|c| {
+                    (
+                        (c.notch.top_offset as f64).clamp(0.0, 24.0),
+                        c.notch.hover_sensitivity.clone(),
+                    )
+                })
+                .unwrap_or_else(|_| (8.0, "medium".to_string()));
+            let (hover_half_w, hover_depth) = notch_hover_zone(&hover_sensitivity);
             let (aw, ah, ay) = *hitbox_arc.lock().unwrap_or_else(|e| e.into_inner());
             let (cx, cy) = get_cursor_pos_phys();
             let lx = cx as f64 / scale;
@@ -2390,26 +2953,22 @@ fn spawn_notch_hit_watcher(
             let center_x = sx + sw / 2.0;
 
             // Strict click-through check matching ONLY the visible active pill
-            let pad = 6.0;
+            let pad = 8.0;
             let pill_inside = lx >= center_x - aw / 2.0 - pad
                 && lx <= center_x + aw / 2.0 + pad
                 && ly >= sy + (ay - pad).max(0.0)
                 && ly <= sy + ay + ah + pad;
-            let should_ignore = !pill_inside;
-            if should_ignore != last_ignore {
-                let _ = win.set_ignore_cursor_events(should_ignore);
-                last_ignore = should_ignore;
-            }
 
-            // Soft proximity reveal when cursor moves near top-center (with hysteresis)
-            let near_enter = (lx - center_x).abs() <= (aw / 2.0 + 44.0).max(150.0)
+            // Configurable top-center reveal zone
+            let near_enter = (lx - center_x).abs() <= hover_half_w
                 && ly >= sy
-                && ly <= sy + top_offset + (ah + 18.0).max(48.0);
-            let near_stay = (lx - center_x).abs() <= (aw / 2.0 + 56.0).max(185.0)
-                && ly >= sy
-                && ly <= sy + top_offset + (ah + 32.0).max(68.0);
+                && ly <= sy + hover_depth;
+            let near_stay = pill_inside
+                || ((lx - center_x).abs() <= (aw / 2.0 + 44.0).max(hover_half_w + 24.0)
+                    && ly >= sy
+                    && ly <= sy + top_offset + (ah + 24.0).max(hover_depth + 24.0).max(52.0));
 
-            if !was_near && near_enter {
+            if !was_near && (near_enter || pill_inside) {
                 was_near = true;
                 leave_since = None;
                 let _ = app.emit("yangitu:notch-proximity", true);
@@ -2424,65 +2983,114 @@ fn spawn_notch_hit_watcher(
                             was_near = false;
                             leave_since = None;
                             let _ = app.emit("yangitu:notch-proximity", false);
+                            let _ = app.emit("yangitu:notch-force-collapse", ());
                         }
                         _ => {}
                     }
                 }
             }
+
+            // Release cursor capture once pointer is safely outside (fixes stuck expanded Island!)
+            let should_ignore = (!pill_inside && leave_since.is_some()) || (!pill_inside && !was_near);
+            if should_ignore != last_ignore {
+                let _ = win.set_ignore_cursor_events(should_ignore);
+                last_ignore = should_ignore;
+            }
         }
     });
 }
 
-fn spawn_status_pills_watcher(app: AppHandle, cfg_arc: Arc<Mutex<YangituConfig>>) {
+fn spawn_status_pills_watcher(
+    app: AppHandle,
+    cfg_arc: Arc<Mutex<YangituConfig>>,
+    gaming_arc: Arc<Mutex<gaming_mode::GamingStatus>>,
+) {
     std::thread::spawn(move || {
-        let mut hidden_now = false;
+        let mut hidden_right = false;
+        let mut hidden_left = false;
         loop {
             std::thread::sleep(Duration::from_millis(150));
-            let Some(win) = app.get_webview_window("status-pills") else {
-                hidden_now = false;
+            let gaming_active = gaming_arc.lock().map(|g| g.active).unwrap_or(false);
+            let cfg_snap = cfg_arc.lock().ok().map(|c| c.clone());
+            let Some(cfg) = cfg_snap else {
                 continue;
             };
-            let (enabled, auto_hide) = cfg_arc
-                .lock()
-                .map(|c| (c.status_pills_enabled, c.status_pills_auto_hide))
-                .unwrap_or((true, true));
-            if !enabled {
-                if !hidden_now {
-                    let _ = app.emit("yangitu:status-pills-visible", false);
-                    hidden_now = true;
-                }
-                continue;
-            }
+            let enabled = cfg.status_pills_enabled;
+            let auto_hide = cfg.status_pills_auto_hide;
             const TOP_RIGHT_POPOVERS: &[&str] = &[
                 "tray-popover",
                 "usb-popover",
                 "power-popover",
                 "volume-popover",
                 "wifi-popover",
+                "system-popover",
             ];
             let fg_is_yangitu = is_foreground_yangitu();
-            let fg_covers = is_foreground_covering_top_right();
-            if auto_hide && !fg_is_yangitu && fg_covers {
-                for pop in TOP_RIGHT_POPOVERS {
-                    if app.get_webview_window(pop).is_some() {
-                        schedule_destroy_window(app.clone(), (*pop).to_string());
-                    }
-                }
-            }
             let popover_open = TOP_RIGHT_POPOVERS
                 .iter()
                 .any(|pop| app.get_webview_window(pop).is_some());
-            let should_hide = auto_hide && (!popover_open || !fg_is_yangitu) && fg_covers;
-            if should_hide && !hidden_now {
-                let _ = win.set_ignore_cursor_events(true);
-                hide_window_native(get_hwnd(&win));
-                let _ = app.emit("yangitu:status-pills-visible", false);
-                hidden_now = true;
-            } else if !should_hide && hidden_now {
-                let _ = win.set_ignore_cursor_events(false);
-                show_window_no_activate(get_hwnd(&win));
-                let _ = app.emit("yangitu:status-pills-visible", true);
-                hidden_now = false;
+
+            // Primary / Right pills window
+            if let Some(win) = app.get_webview_window("status-pills") {
+                if !enabled || gaming_active {
+                    if !hidden_right {
+                        let _ = win.set_ignore_cursor_events(true);
+                        hide_window_native(get_hwnd(&win));
+                        let _ = app.emit("yangitu:status-pills-visible", false);
+                        hidden_right = true;
+                    }
+                } else {
+                    let pos = effective_primary_pills_pos(&cfg);
+                    let fg_covers = is_foreground_covering_edge(&pos);
+                    if auto_hide && !fg_is_yangitu && fg_covers {
+                        for pop in TOP_RIGHT_POPOVERS {
+                            if app.get_webview_window(pop).is_some() {
+                                schedule_destroy_window(app.clone(), (*pop).to_string());
+                            }
+                        }
+                    }
+                    let should_hide = auto_hide && (!popover_open || !fg_is_yangitu) && fg_covers;
+                    if should_hide && !hidden_right {
+                        let _ = win.set_ignore_cursor_events(true);
+                        hide_window_native(get_hwnd(&win));
+                        let _ = app.emit("yangitu:status-pills-visible", false);
+                        hidden_right = true;
+                    } else if !should_hide && hidden_right {
+                        let _ = win.set_ignore_cursor_events(false);
+                        show_window_no_activate(get_hwnd(&win));
+                        let _ = app.emit("yangitu:status-pills-visible", true);
+                        hidden_right = false;
+                    }
+                }
+            } else {
+                hidden_right = false;
+            }
+
+            // Optional Split Left pills window
+            if let Some(lwin) = app.get_webview_window("status-pills-left") {
+                if !enabled || !cfg.status_pills_split || gaming_active {
+                    if !hidden_left {
+                        let _ = lwin.set_ignore_cursor_events(true);
+                        hide_window_native(get_hwnd(&lwin));
+                        hidden_left = true;
+                    }
+                } else {
+                    let lpos = effective_left_pills_pos(&cfg);
+                    let fg_covers_l = is_foreground_covering_edge(&lpos);
+                    let should_hide_l =
+                        auto_hide && (!popover_open || !fg_is_yangitu) && fg_covers_l;
+                    if should_hide_l && !hidden_left {
+                        let _ = lwin.set_ignore_cursor_events(true);
+                        hide_window_native(get_hwnd(&lwin));
+                        hidden_left = true;
+                    } else if !should_hide_l && hidden_left {
+                        let _ = lwin.set_ignore_cursor_events(false);
+                        show_window_no_activate(get_hwnd(&lwin));
+                        hidden_left = false;
+                    }
+                }
+            } else {
+                hidden_left = false;
             }
         }
     });
@@ -2493,14 +3101,88 @@ fn spawn_dock_edge_watcher(
     cfg_arc: Arc<Mutex<YangituConfig>>,
     tick_arc: Arc<Mutex<StateTick>>,
     revealed_arc: Arc<Mutex<bool>>,
+    dock_hitbox_arc: Arc<Mutex<(f64, f64, f64)>>,
+    dock_popup_hitbox_arc: Arc<Mutex<Option<(f64, f64, f64, f64)>>>,
+    gaming_arc: Arc<Mutex<gaming_mode::GamingStatus>>,
 ) {
     std::thread::spawn(move || {
         let mut leave_since: Option<std::time::Instant> = None;
         let mut dock_hidden_hwnd = false;
         let mut hide_countdown: u8 = 0;
+        let mut last_ignore_cursor = false;
+
+        // Helper closure: tight click-through region matching ONLY the visible Dock pill + popup/preview
+        let update_dock_clickthrough = |app: &AppHandle,
+                                        win: &WebviewWindow,
+                                        last_ign: &mut bool,
+                                        dock_visible: bool,
+                                        hide_tb: bool| {
+            if !dock_visible {
+                if !*last_ign {
+                    let _ = win.set_ignore_cursor_events(true);
+                    *last_ign = true;
+                }
+                return;
+            }
+            let (sx, sy, sw, sh, wb) = primary_logical_size(app);
+            let scale = app
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| m.scale_factor())
+                .unwrap_or(1.0);
+            let (cx, cy) = get_cursor_pos_phys();
+            let lx = cx as f64 / scale;
+            let ly = cy as f64 / scale;
+            let center_x = sx + sw / 2.0;
+            let bottom_anchor = if hide_tb { sy + sh } else { sy + wb.min(sh) };
+            let (shelf_w, shelf_h, bottom_margin) = *dock_hitbox_arc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let pad = 6.0;
+            // Generous slightly upward headroom ONLY above the shelf icons for magnification zoom
+            let pill_inside = lx >= center_x - shelf_w / 2.0 - pad
+                && lx <= center_x + shelf_w / 2.0 + pad
+                && ly >= bottom_anchor - bottom_margin - shelf_h - 16.0
+                && ly <= bottom_anchor + 2.0;
+
+            let popup_inside = if let Some((px, py, pw, ph)) = *dock_popup_hitbox_arc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+            {
+                let (wx, wy) = win
+                    .outer_position()
+                    .map(|p| {
+                        let lp = p.to_logical::<f64>(scale);
+                        (lp.x, lp.y)
+                    })
+                    .unwrap_or((sx, sy));
+                let ax = wx + px;
+                let ay = wy + py;
+                let in_box = lx >= ax - 6.0
+                    && lx <= ax + pw + 6.0
+                    && ly >= ay - 6.0
+                    && ly <= ay + ph + 14.0;
+                // Bridge gap between popup strip and dock shelf so cursor won't drop preview mid-move
+                let in_bridge = lx >= ax - 6.0
+                    && lx <= ax + pw + 6.0
+                    && ly >= ay + ph - 2.0
+                    && ly <= bottom_anchor - bottom_margin - shelf_h + 6.0;
+                in_box || in_bridge
+            } else {
+                false
+            };
+
+            let should_ignore = !(pill_inside || popup_inside);
+            if should_ignore != *last_ign {
+                let _ = win.set_ignore_cursor_events(should_ignore);
+                *last_ign = should_ignore;
+            }
+        };
+
         loop {
-            std::thread::sleep(Duration::from_millis(90));
-            let (enabled, auto_hide, hide_tb, auto_hide_delay_secs) = cfg_arc
+            let gaming_active = gaming_arc.lock().map(|g| g.active).unwrap_or(false);
+            let (enabled, auto_hide, hide_tb, auto_hide_delay_secs, turbo) = cfg_arc
                 .lock()
                 .map(|c| {
                     (
@@ -2508,9 +3190,25 @@ fn spawn_dock_edge_watcher(
                         c.dock.auto_hide,
                         c.dock.hide_windows_taskbar,
                         c.dock.auto_hide_delay_secs.clamp(0.5, 10.0),
+                        c.turbo_mode,
                     )
                 })
-                .unwrap_or((true, false, false, 3.0));
+                .unwrap_or((true, false, false, 3.0, false));
+            std::thread::sleep(Duration::from_millis(if turbo || gaming_active { 65 } else { 40 }));
+
+            if gaming_active {
+                if let Some(win) = app.get_webview_window("dock") {
+                    update_dock_clickthrough(&app, &win, &mut last_ignore_cursor, false, hide_tb);
+                    if !dock_hidden_hwnd {
+                        hide_window_native(get_hwnd(&win));
+                        dock_hidden_hwnd = true;
+                        let _ = app.emit("yangitu:dock-reveal", false);
+                    }
+                }
+                leave_since = None;
+                hide_countdown = 0;
+                continue;
+            }
 
             if !enabled || !auto_hide {
                 let mut r = revealed_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -2519,12 +3217,12 @@ fn spawn_dock_edge_watcher(
                 }
                 hide_countdown = 0;
                 if let Some(win) = app.get_webview_window("dock") {
-                    let _ = win.set_ignore_cursor_events(false);
                     if dock_hidden_hwnd {
                         show_window_no_activate(get_hwnd(&win));
                         dock_hidden_hwnd = false;
                         let _ = app.emit("yangitu:dock-reveal", true);
                     }
+                    update_dock_clickthrough(&app, &win, &mut last_ignore_cursor, enabled, hide_tb);
                 }
                 leave_since = None;
                 continue;
@@ -2541,12 +3239,12 @@ fn spawn_dock_edge_watcher(
                 }
                 hide_countdown = 0;
                 if let Some(win) = app.get_webview_window("dock") {
-                    let _ = win.set_ignore_cursor_events(false);
                     if dock_hidden_hwnd {
                         show_window_no_activate(get_hwnd(&win));
                         dock_hidden_hwnd = false;
                         let _ = app.emit("yangitu:dock-reveal", true);
                     }
+                    update_dock_clickthrough(&app, &win, &mut last_ignore_cursor, true, hide_tb);
                 }
                 leave_since = None;
                 continue;
@@ -2576,44 +3274,53 @@ fn spawn_dock_edge_watcher(
                     leave_since = None;
                     hide_countdown = 0;
                     if let Some(win) = app.get_webview_window("dock") {
-                        let _ = win.set_ignore_cursor_events(false);
                         show_window_no_activate(get_hwnd(&win));
                         dock_hidden_hwnd = false;
+                        update_dock_clickthrough(&app, &win, &mut last_ignore_cursor, true, hide_tb);
                     }
                     std::thread::sleep(Duration::from_millis(25));
                     let _ = app.emit("yangitu:dock-reveal", true);
                 } else if !dock_hidden_hwnd {
-                    // Slide out first (440ms CSS), then natively hide HWND so ZERO ghost Dock image renders over fullscreen apps
+                    // Slide out first (~440ms CSS), then natively hide HWND so ZERO ghost Dock image renders
                     if hide_countdown == 0 {
                         let _ = app.emit("yangitu:dock-reveal", false);
-                        hide_countdown = 6;
+                        hide_countdown = 12;
                     } else {
                         hide_countdown -= 1;
                         if hide_countdown == 0 {
                             if let Some(win) = app.get_webview_window("dock") {
-                                let _ = win.set_ignore_cursor_events(true);
+                                update_dock_clickthrough(&app, &win, &mut last_ignore_cursor, false, hide_tb);
                                 hide_window_native(get_hwnd(&win));
                                 dock_hidden_hwnd = true;
                             }
                         }
                     }
                 }
-            } else if in_x && cy >= dock_top_phys - 28 {
-                leave_since = None;
             } else {
-                let now = std::time::Instant::now();
-                match leave_since {
-                    None => leave_since = Some(now),
-                    Some(ts)
-                        if now.duration_since(ts)
-                            >= Duration::from_millis((auto_hide_delay_secs * 1000.0).round() as u64) =>
-                    {
-                        *revealed_arc.lock().unwrap_or_else(|e| e.into_inner()) = false;
-                        leave_since = None;
-                        let _ = app.emit("yangitu:dock-reveal", false);
-                        hide_countdown = 6;
+                if let Some(win) = app.get_webview_window("dock") {
+                    update_dock_clickthrough(&app, &win, &mut last_ignore_cursor, true, hide_tb);
+                }
+                let has_popup = dock_popup_hitbox_arc
+                    .lock()
+                    .map(|p| p.is_some())
+                    .unwrap_or(false);
+                if has_popup || (in_x && cy >= dock_top_phys - 28) {
+                    leave_since = None;
+                } else {
+                    let now = std::time::Instant::now();
+                    match leave_since {
+                        None => leave_since = Some(now),
+                        Some(ts)
+                            if now.duration_since(ts)
+                                >= Duration::from_millis((auto_hide_delay_secs * 1000.0).round() as u64) =>
+                        {
+                            *revealed_arc.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                            leave_since = None;
+                            let _ = app.emit("yangitu:dock-reveal", false);
+                            hide_countdown = 12;
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
@@ -2626,12 +3333,20 @@ pub fn run() {
     let _taskbar_guard = TaskbarGuard;
 
     let open_settings_on_start = std::env::args().any(|a| a == "--open-settings");
+    let enable_autohide_tb_on_start = std::env::args().any(|a| a == "--enable-autohide-taskbar");
 
     let mut cfg = load_config();
+    if enable_autohide_tb_on_start {
+        cfg.dock.auto_hide_windows_taskbar = true;
+        let _ = save_config(&cfg);
+        if !cfg.dock.hide_windows_taskbar {
+            set_windows_taskbar_autohide(true);
+        }
+    }
     cfg.launch_at_startup = get_autostart_enabled();
     set_volume_hook_active(cfg.notch.hide_native_osd && cfg.notch.show_sound_hud);
     set_osd_suppress_active(cfg.notch.hide_native_osd);
-    set_whatsapp_banner_suppressed(cfg.notch.enabled && cfg.notch.show_whatsapp_hud);
+    apply_messaging_banner_suppression(&cfg.notifications, cfg.notch.enabled);
     set_screenshot_banner_suppressed(cfg.notch.enabled && cfg.notch.show_screenshot_hud);
     set_power_banner_suppressed(cfg.notch.enabled && cfg.notch.show_low_battery_hud);
     crash_reporter::update_active_crash_cfg(cfg.crash_reporting.clone());
@@ -2645,6 +3360,10 @@ pub fn run() {
     let gcal_events_arc = Arc::new(Mutex::new(Vec::<AppointmentItem>::new()));
     let notif_history_arc = Arc::new(Mutex::new(Vec::<NotifHistoryItem>::new()));
     let update_info_arc = Arc::new(Mutex::new(updater::UpdateInfo::default()));
+    let gaming_status_arc = Arc::new(Mutex::new(gaming_mode::GamingStatus::default()));
+    let dock_hitbox_arc = Arc::new(Mutex::new((360.0, 56.0, 6.0)));
+    let dock_popup_hitbox_arc = Arc::new(Mutex::new(None::<(f64, f64, f64, f64)>));
+    let monitor_metrics_arc = Arc::new(Mutex::new(MonitorMetrics::default()));
 
     // Pre-warm wallpaper cache & Start Menu apps on background threads for instant startup
     std::thread::spawn(|| {
@@ -2667,6 +3386,10 @@ pub fn run() {
     let hist_for_setup = notif_history_arc.clone();
     let hist_for_ss = notif_history_arc.clone();
     let update_for_setup = update_info_arc.clone();
+    let gaming_for_setup = gaming_status_arc.clone();
+    let dock_hb_for_setup = dock_hitbox_arc.clone();
+    let dock_popup_hb_for_setup = dock_popup_hitbox_arc.clone();
+    let monitor_for_setup = monitor_metrics_arc.clone();
     tauri::Builder::default()
         .manage(AppState {
             config: cfg_arc.clone(),
@@ -2687,15 +3410,21 @@ pub fn run() {
             gcal_events: gcal_events_arc,
             notif_history: notif_history_arc,
             update_info: update_info_arc,
+            gaming_status: gaming_status_arc,
+            dock_hitbox: dock_hitbox_arc,
+            dock_popup_hitbox: dock_popup_hitbox_arc,
+            monitor_metrics: monitor_metrics_arc,
         })
         .on_window_event(|window, event| {
             // Defer destroy onto main thread after WndProc unwinds to prevent WebView2 crash
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let label = window.label().to_string();
-                if matches!(
+                if label == "settings" {
+                    let _ = window.app_handle().emit("yangitu:settings-close-requested", ());
+                } else if matches!(
                     label.as_str(),
-                    "settings" | "spotlight" | "control-center" | "tray-popover" | "usb-popover" | "power-popover" | "volume-popover" | "wifi-popover"
+                    "spotlight" | "control-center" | "tray-popover" | "usb-popover" | "power-popover" | "volume-popover" | "wifi-popover" | "system-popover"
                 ) {
                     schedule_destroy_window(window.app_handle().clone(), label);
                 } else {
@@ -2737,6 +3466,9 @@ pub fn run() {
             }
             if cur_cfg.status_pills_enabled {
                 let _ = ensure_window(&handle, "status-pills");
+                if cur_cfg.status_pills_split {
+                    let _ = ensure_window(&handle, "status-pills-left");
+                }
             }
             if cur_cfg.dock.enabled {
                 let _ = ensure_window(&handle, "dock");
@@ -2763,16 +3495,32 @@ pub fn run() {
             // Apply initial taskbar setting (default false)
             if cur_cfg.dock.hide_windows_taskbar {
                 let _ = set_taskbar_hidden(true);
+            } else if cur_cfg.dock.auto_hide_windows_taskbar {
+                set_windows_taskbar_autohide(true);
             }
 
             // Start real-time state emitter, HUD watcher, volume hook, OSD WinEvent hook, notch hitbox & dock watcher
             start_osd_win_event_hook();
-            spawn_state_publisher(handle.clone(), cfg_arc.clone(), tick_for_setup.clone());
+            spawn_state_publisher(
+                handle.clone(),
+                cfg_arc.clone(),
+                tick_for_setup.clone(),
+                gaming_for_setup.clone(),
+                monitor_for_setup,
+            );
             spawn_hud_watcher(handle.clone(), cfg_arc.clone());
             spawn_volume_hook_worker(handle.clone());
             spawn_notch_hit_watcher(handle.clone(), cfg_arc.clone(), hitbox_for_setup);
-            spawn_status_pills_watcher(handle.clone(), cfg_arc.clone());
-            spawn_dock_edge_watcher(handle.clone(), cfg_arc.clone(), tick_for_setup, dock_revealed_for_setup);
+            spawn_status_pills_watcher(handle.clone(), cfg_arc.clone(), gaming_for_setup.clone());
+            spawn_dock_edge_watcher(
+                handle.clone(),
+                cfg_arc.clone(),
+                tick_for_setup,
+                dock_revealed_for_setup,
+                dock_hb_for_setup,
+                dock_popup_hb_for_setup,
+                gaming_for_setup,
+            );
             social_notif::spawn_social_notif_watcher(
                 handle.clone(),
                 cfg_arc.clone(),
@@ -2860,12 +3608,18 @@ pub fn run() {
             rescan_installed_apps,
             pin_app_to_dock,
             unpin_app_from_dock,
+            reorder_dock_pinned_apps,
             resize_notch,
             get_current_lyrics,
             add_shelf_items,
             remove_shelf_item,
             clear_shelf,
             resize_dock_to_fit,
+            set_dock_hitbox,
+            get_app_window_previews,
+            focus_window_by_hwnd,
+            get_monitor_metrics,
+            get_gaming_status,
             get_audio,
             set_volume,
             set_mute,
@@ -2909,6 +3663,11 @@ pub fn run() {
             toggle_power_popover,
             toggle_volume_popover,
             toggle_wifi_popover,
+            toggle_system_popover,
+            save_sticky_note,
+            delete_sticky_note,
+            nudge_lyrics_offset,
+            reset_lyrics_offset,
             list_audio_sessions,
             set_app_volume,
             set_app_mute,
@@ -2941,10 +3700,44 @@ pub fn run() {
                 }
             }
             tauri::RunEvent::Exit => {
-                restore_taskbar_emergency();
-                restore_native_osd_windows();
-                restore_focus_dnd();
+                restore_taskbar_on_quit();
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{notch_hover_zone, reorder_pinned_apps_vec};
+    use crate::config::PinnedApp;
+
+    #[test]
+    fn notch_hover_zone_scales_monotonically() {
+        let (lw, ld) = notch_hover_zone("low");
+        let (mw, md) = notch_hover_zone("medium");
+        let (hw, hd) = notch_hover_zone("high");
+        assert!(lw < mw && mw < hw);
+        assert!(ld < md && md < hd);
+        assert_eq!(notch_hover_zone("unknown"), (mw, md));
+    }
+
+    #[test]
+    fn reorder_dock_pinned_preserves_all_items() {
+        let mk = |id: &str, path: &str| PinnedApp {
+            id: id.into(),
+            name: id.into(),
+            path: path.into(),
+            args: vec![],
+            kind: "app".into(),
+        };
+        let mut pinned = vec![
+            mk("a", "C:\\a.exe"),
+            mk("b", "C:\\b.exe"),
+            mk("c", "C:\\c.exe"),
+            mk("d", "C:\\d.exe"),
+        ];
+        reorder_pinned_apps_vec(&mut pinned, &["c".into(), "a".into()]);
+        let ids: Vec<&str> = pinned.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "a", "b", "d"]);
+    }
 }

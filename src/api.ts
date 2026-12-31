@@ -2,16 +2,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AboutPcInfo,
+  AppWindowPreview,
   AppointmentItem,
   AudioSessionItem,
   AudioState,
   BrightnessState,
   ClipboardEntry,
   CrashLogStatus,
+  GamingStatus,
   GCalSyncStatus,
   HudEvent,
   InstalledApp,
   LyricsPayload,
+  MonitorMetrics,
   NotifHistoryItem,
   YangituConfig,
   QuickShareStatus,
@@ -20,6 +23,7 @@ import type {
   SocialNotifEvent,
   SpotlightResult,
   StateTick,
+  StickyNoteItem,
   TestCrashResult,
   TrayAppItem,
   UpdateInfo,
@@ -49,6 +53,8 @@ export const api = {
     invoke<YangituConfig>("pin_app_to_dock", { name, path, args }),
   unpinAppFromDock: (path: string) =>
     invoke<YangituConfig>("unpin_app_from_dock", { path }),
+  reorderDockPinnedApps: (orderedIds: string[]) =>
+    invoke<YangituConfig>("reorder_dock_pinned_apps", { orderedIds }),
   resizeNotch: (
     expanded: boolean,
     hasMedia?: boolean,
@@ -69,6 +75,24 @@ export const api = {
   clearShelf: () => invoke<YangituConfig>("clear_shelf"),
   resizeDockToFit: (totalItems: number) =>
     invoke<void>("resize_dock_to_fit", { totalItems }),
+  setDockHitbox: (
+    shelfW: number,
+    shelfH: number,
+    bottomMargin: number,
+    popupRect?: [number, number, number, number] | null
+  ) =>
+    invoke<void>("set_dock_hitbox", {
+      shelfW,
+      shelfH,
+      bottomMargin,
+      popupRect: popupRect ?? null,
+    }),
+  getAppWindowPreviews: (exePath: string) =>
+    invoke<AppWindowPreview[]>("get_app_window_previews", { exePath }),
+  focusWindowByHwnd: (hwnd: number) =>
+    invoke<void>("focus_window_by_hwnd", { hwnd }),
+  getMonitorMetrics: () => invoke<MonitorMetrics>("get_monitor_metrics"),
+  getGamingStatus: () => invoke<GamingStatus>("get_gaming_status"),
   getAudio: () => invoke<AudioState>("get_audio"),
   setVolume: (level: number) => invoke<AudioState>("set_volume", { level }),
   setMute: (muted: boolean) => invoke<AudioState>("set_mute", { muted }),
@@ -133,6 +157,15 @@ export const api = {
   togglePowerPopover: () => invoke<void>("toggle_power_popover"),
   toggleVolumePopover: () => invoke<void>("toggle_volume_popover"),
   toggleWifiPopover: () => invoke<void>("toggle_wifi_popover"),
+  toggleSystemPopover: () => invoke<void>("toggle_system_popover"),
+  saveStickyNote: (id: string | null, text: string, color: string) =>
+    invoke<StickyNoteItem[]>("save_sticky_note", { id, text, color }),
+  deleteStickyNote: (id: string) =>
+    invoke<StickyNoteItem[]>("delete_sticky_note", { id }),
+  nudgeLyricsOffset: (deltaSecs: number, trackKey?: string | null) =>
+    invoke<number>("nudge_lyrics_offset", { deltaSecs, trackKey: trackKey ?? null }),
+  resetLyricsOffset: (trackKey?: string | null) =>
+    invoke<void>("reset_lyrics_offset", { trackKey: trackKey ?? null }),
   listAudioSessions: () => invoke<AudioSessionItem[]>("list_audio_sessions"),
   setAppVolume: (pid: number, volume: number) =>
     invoke<void>("set_app_volume", { pid, volume }),
@@ -212,6 +245,10 @@ export function onNotchProximity(
   return listen<boolean>("yangitu:notch-proximity", (e) => cb(e.payload));
 }
 
+export function onNotchForceCollapse(cb: () => void): Promise<UnlistenFn> {
+  return listen("yangitu:notch-force-collapse", () => cb());
+}
+
 export function onNotchOpenTab(
   cb: (tab: string) => void
 ): Promise<UnlistenFn> {
@@ -272,6 +309,12 @@ export function onWifiPopoverState(
   return listen<boolean>("yangitu:wifi-popover-state", (e) => cb(e.payload));
 }
 
+export function onSystemPopoverState(
+  cb: (open: boolean) => void
+): Promise<UnlistenFn> {
+  return listen<boolean>("yangitu:system-popover-state", (e) => cb(e.payload));
+}
+
 export function onStatusPillsVisible(
   cb: (visible: boolean) => void
 ): Promise<UnlistenFn> {
@@ -303,4 +346,20 @@ export function onScreenshotNotif(
   cb: (ev: ScreenshotEvent) => void
 ): Promise<UnlistenFn> {
   return listen<ScreenshotEvent>("yangitu:screenshot-notif", (e) => cb(e.payload));
+}
+
+export function onDisplayChanged(
+  cb: (metrics: MonitorMetrics) => void
+): Promise<UnlistenFn> {
+  return listen<MonitorMetrics>("yangitu:display-changed", (e) => cb(e.payload));
+}
+
+export function onGamingStatus(
+  cb: (status: GamingStatus) => void
+): Promise<UnlistenFn> {
+  return listen<GamingStatus>("yangitu:gaming-status", (e) => cb(e.payload));
+}
+
+export function onSettingsCloseRequested(cb: () => void): Promise<UnlistenFn> {
+  return listen<void>("yangitu:settings-close-requested", () => cb());
 }

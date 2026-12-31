@@ -18,12 +18,55 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   "tab.shelf": { en: "Quick Share", id: "Quick Share" },
   "tab.widgets": { en: "Widgets & Spotlight", id: "Widget & Spotlight" },
   "tab.appearance": { en: "Appearance", id: "Tampilan" },
+  "tab.notifications": { en: "Notifications", id: "Notifikasi" },
   "tab.crashReports": { en: "Crash Reports", id: "Laporan Crash" },
   "tab.about": { en: "About", id: "Tentang" },
 
   // Sidebar footer
   "btn.restoreTaskbar": { en: "Restore Taskbar", id: "Pulihkan Taskbar" },
   "btn.closeToTray": { en: "Close to Tray", id: "Tutup ke Tray" },
+  "btn.quitYangitu": { en: "Quit Yangitu", id: "Keluar Yangitu" },
+  "quit.title": { en: "Quit Yangitu?", id: "Keluar dari Yangitu?" },
+  "quit.desc": {
+    en: "All overlays will close and your original Windows Taskbar & notification banners will be restored.",
+    id: "Semua overlay akan ditutup dan Taskbar serta notifikasi bawaan Windows akan dikembalikan.",
+  },
+  "quit.confirm": { en: "Quit App", id: "Keluar Aplikasi" },
+
+  // Icon & Widget Style (#1)
+  "iconStyle.title": { en: "Icon & widget style", id: "Gaya ikon & widget" },
+  "iconStyle.default": { en: "Default", id: "Default" },
+  "iconStyle.dark": { en: "Dark", id: "Gelap" },
+  "iconStyle.clear": { en: "Clear", id: "Bening" },
+  "iconStyle.tinted": { en: "Tinted", id: "Berwarna" },
+  "iconStyle.light": { en: "Light", id: "Terang" },
+  "iconStyle.auto": { en: "Auto", id: "Otomatis" },
+  "iconStyle.colorLabel": {
+    en: "Icon, widget & folder color",
+    id: "Warna ikon, widget & folder",
+  },
+
+  // Lyrics Auto-Sync (#4)
+  "di.autoSync": { en: "Auto-Sync Lyrics", id: "Auto-Sync Lirik" },
+  "di.autoSyncDesc": {
+    en: "Auto-adjusts timing for music videos & playback lag",
+    id: "Otomatis sesuaikan timing lirik untuk MV & jeda pemutaran",
+  },
+
+  // Status Pills Position & Split (#6, #7, #8)
+  "status.position": { en: "Corner Position", id: "Posisi Sudut" },
+  "status.posTopLeft": { en: "Top Left", id: "Kiri Atas" },
+  "status.posTopRight": { en: "Top Right", id: "Kanan Atas" },
+  "status.posBottomLeft": { en: "Bottom Left", id: "Kiri Bawah" },
+  "status.posBottomRight": { en: "Bottom Right", id: "Kanan Bawah" },
+  "status.splitMode": { en: "Split Mode (Left & Right)", id: "Mode Split (Kiri & Kanan)" },
+  "status.splitModeDesc": {
+    en: "Choose which pills sit on the left and right edges",
+    id: "Atur pil mana yang tampil di sisi kiri dan kanan",
+  },
+  "status.splitEdge": { en: "Split Edge", id: "Tepi Layar" },
+  "status.edgeTop": { en: "Top", id: "Atas" },
+  "status.edgeBottom": { en: "Bottom", id: "Bawah" },
 
   // General
   "general.language": { en: "Language", id: "Bahasa" },
@@ -149,10 +192,10 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "Changes the glowing dot beneath running apps in the Dock",
     id: "Mengubah warna titik di bawah ikon aplikasi yang sedang berjalan",
   },
-  "di.whatsappHud": { en: "WhatsApp Notifications", id: "Notifikasi WhatsApp" },
+  "di.whatsappHud": { en: "Chat Notifications", id: "Notifikasi Chat" },
   "di.whatsappHudDesc": {
-    en: "Shows WhatsApp message banners inside Dynamic Island",
-    id: "Menampilkan banner pesan WhatsApp di Dynamic Island",
+    en: "WhatsApp, Discord, Telegram & LINE in Dynamic Island",
+    id: "WhatsApp, Discord, Telegram & LINE di Dynamic Island",
   },
   "di.callHud": { en: "Incoming Call Banners", id: "Banner Panggilan Masuk" },
   "di.callHudDesc": {
@@ -260,6 +303,14 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   "general.hideTaskbarDesc": {
     en: "Restores automatically on exit",
     id: "Otomatis kembali saat keluar",
+  },
+  "dock.winAutoHide": {
+    en: "Windows Auto-Hide Taskbar",
+    id: "Otomatis Sembunyikan Taskbar Windows",
+  },
+  "dock.winAutoHideDesc": {
+    en: "Enables Windows 'Automatically hide the taskbar'",
+    id: "Aktifkan opsi 'Automatically hide the taskbar' Windows",
   },
 
   // Dynamic Island
@@ -536,6 +587,102 @@ const STRINGS: Record<string, { en: string; id: string }> = {
     en: "A newer version of Yangitu is ready",
     id: "Versi terbaru Yangitu siap dipasang",
   },
+  // Gaming Mode
+  "tab.gaming": { en: "Gaming Mode", id: "Mode Gaming" },
+  "gaming.enable": { en: "Enable Gaming Mode", id: "Aktifkan Mode Gaming" },
+  "gaming.enableDesc": {
+    en: "Auto-activate only when playing a game",
+    id: "Otomatis aktif hanya saat bermain game",
+  },
+  "gaming.statusActive": { en: "Active in game", id: "Aktif di dalam game" },
+  "gaming.statusIdle": { en: "Standby (no game detected)", id: "Siaga (belum ada game terdeteksi)" },
+  "gaming.statusOff": { en: "Disabled", id: "Nonaktif" },
+  "gaming.mediaLyrics": {
+    en: "Show Media & Lyrics",
+    id: "Tampilkan Media & Lirik",
+  },
+  "gaming.mediaLyricsDesc": {
+    en: "Keep mini player & synced lyrics in Dynamic Island",
+    id: "Tetap tampilkan musik & lirik di Dynamic Island",
+  },
+  "gaming.notifs": {
+    en: "Show Notifications",
+    id: "Tampilkan Notifikasi",
+  },
+  "gaming.notifsDesc": {
+    en: "Allow calls, WhatsApp, HUD & battery alerts in-game",
+    id: "Izinkan telepon, WhatsApp, HUD & notif baterai saat main",
+  },
+  "gaming.perfTitle": { en: "RAM & Speed Balance", id: "Keseimbangan RAM & Kecepatan" },
+  "gaming.tierNormal": { en: "Normal", id: "Normal" },
+  "gaming.tierNormalDesc": { en: "Full UI • 450ms sync", id: "UI lengkap • 450ms" },
+  "gaming.tierGaming": { en: "Gaming (Auto)", id: "Gaming (Otomatis)" },
+  "gaming.tierGamingDesc": { en: "Island only • 580ms • leaner RAM", id: "Island saja • 580ms • RAM hemat" },
+  "gaming.tierTurbo": { en: "Turbo", id: "Turbo" },
+  "gaming.tierTurboDesc": { en: "Lowest RAM • 750ms • min anim", id: "RAM terendah • 750ms • minim animasi" },
+  "gaming.customTitle": { en: "Custom Game Executables", id: "Daftar Game Kustom (.exe)" },
+  "gaming.customDesc": {
+    en: "Add any .exe filename if a game isn't detected automatically",
+    id: "Tambahkan nama file .exe jika game belum terdeteksi otomatis",
+  },
+  "gaming.customPlaceholder": { en: "e.g. mygame.exe", id: "misal: gameku.exe" },
+  "gaming.add": { en: "Add", id: "Tambah" },
+  "gaming.customEmpty": {
+    en: "Auto-detects Steam, Epic, Riot, HoYoverse, Xbox, Roblox, Minecraft & fullscreen D3D games.",
+    id: "Otomatis deteksi Steam, Epic, Riot, HoYoverse, Xbox, Roblox, Minecraft & game fullscreen.",
+  },
+  // Auto Monitor Scale
+  "sec.display": { en: "Display", id: "Layar" },
+  "display.autoScale": {
+    en: "Auto-Adjust for Monitor Size",
+    id: "Sesuaikan Otomatis Ukuran Monitor",
+  },
+  "display.autoScaleDesc": {
+    en: "Automatically tunes Dock & Island scale for any monitor",
+    id: "Menyesuaikan ukuran Dock & Island sesuai resolusi layar",
+  },
+  "display.detected": { en: "Detected", id: "Terdeteksi" },
+  // Dock hover labels & live preview
+  "dock.showLabels": { en: "Show App Name on Hover", id: "Tampilkan Nama Aplikasi" },
+  "dock.showLabelsDesc": {
+    en: "Floating name bubble above hovered Dock icon",
+    id: "Munculkan nama aplikasi di atas ikon saat di-hover",
+  },
+  "dock.showPreview": { en: "Live Window Preview", id: "Preview Tab Terbuka" },
+  "dock.showPreviewDesc": {
+    en: "Preview unclosed windows above running apps",
+    id: "Tampilkan pratinjau jendela aktif saat kursor di atas ikon",
+  },
+  "dock.minimized": { en: "Minimized", id: "Di-minimize" },
+  // Save confirmation bar & unsaved dialog
+  "settings.unsaved": { en: "You have unsaved changes", id: "Ada perubahan belum disimpan" },
+  "settings.discard": { en: "Discard", id: "Batalkan" },
+  "settings.saveChanges": { en: "Save Changes", id: "Simpan Perubahan" },
+  "settings.saved": { en: "Settings saved", id: "Pengaturan disimpan" },
+  "settings.unsavedTitle": { en: "Unsaved Changes", id: "Perubahan Belum Disimpan" },
+  "settings.unsavedDesc": {
+    en: "You modified settings without saving. Save before closing Settings?",
+    id: "Ada perubahan yang belum disimpan. Simpan sebelum menutup Pengaturan?",
+  },
+  "settings.cancel": { en: "Keep Editing", id: "Kembali" },
+  "settings.discardClose": { en: "Discard & Close", id: "Buang & Tutup" },
+  "settings.saveClose": { en: "Save & Close", id: "Simpan & Tutup" },
+  // Dynamic Island Hover Reveal Sensitivity
+  "di.hoverSensitivity": { en: "Reveal Sensitivity", id: "Sensitivitas Muncul" },
+  "di.hoverSensitivityDesc": {
+    en: "How easily Dynamic Island appears at top center",
+    id: "Seberapa mudah Dynamic Island muncul di atas tengah",
+  },
+  "di.sensLow": { en: "Low", id: "Rendah" },
+  "di.sensMedium": { en: "Medium", id: "Sedang" },
+  "di.sensHigh": { en: "High", id: "Tinggi" },
+  // Dock Edit Mode (Long-press ×, Drag-to-Reorder, Empty + Slot)
+  "dock.editDock": { en: "Edit Dock", id: "Edit Dock" },
+  "dock.doneEditing": { en: "Done", id: "Selesai" },
+  "dock.addAppSlot": { en: "Add App", id: "Tambah App" },
+  "dock.addAppTitle": { en: "Add App to Dock", id: "Tambahkan Aplikasi ke Dock" },
+  "dock.searchApps": { en: "Search installed apps…", id: "Cari aplikasi terpasang…" },
+  "dock.allPinned": { en: "All apps are already in the Dock", id: "Semua aplikasi sudah ada di Dock" },
 };
 
 export function tr(lang: string | undefined, key: string): string {

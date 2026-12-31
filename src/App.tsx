@@ -9,6 +9,7 @@ import { PowerPopoverWindow } from "./windows/PowerPopoverWindow";
 import { SettingsWindow } from "./windows/SettingsWindow";
 import { SpotlightWindow } from "./windows/SpotlightWindow";
 import { StatusPillsWindow } from "./windows/StatusPillsWindow";
+import { SystemMonitorPopoverWindow } from "./windows/SystemMonitorPopoverWindow";
 import { TrayPopoverWindow } from "./windows/TrayPopoverWindow";
 import { UsbPopoverWindow } from "./windows/UsbPopoverWindow";
 import { VolumePopoverWindow } from "./windows/VolumePopoverWindow";
@@ -127,7 +128,10 @@ export const App: React.FC = () => {
       view = <WidgetsWindow />;
       break;
     case "status-pills":
-      view = <StatusPillsWindow />;
+      view = <StatusPillsWindow side="primary" />;
+      break;
+    case "status-pills-left":
+      view = <StatusPillsWindow side="left" />;
       break;
     case "tray-popover":
       view = <TrayPopoverWindow />;
@@ -143,6 +147,9 @@ export const App: React.FC = () => {
       break;
     case "wifi-popover":
       view = <WifiPopoverWindow />;
+      break;
+    case "system-popover":
+      view = <SystemMonitorPopoverWindow />;
       break;
     case "settings":
     default:

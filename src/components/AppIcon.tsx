@@ -6,6 +6,9 @@ interface AppIconProps {
   path: string;
   kind?: string;
   finderIconStyle?: string;
+  iconStyle?: "default" | "dark" | "clear" | "tinted" | string;
+  iconStyleTone?: "light" | "dark" | "auto" | string;
+  iconTintColor?: string;
   dataUrl?: string | null;
   size?: number;
   trashCount?: number;
@@ -114,6 +117,9 @@ export const AppIcon: React.FC<AppIconProps> = ({
   path,
   kind = "app",
   finderIconStyle = "finder",
+  iconStyle = "default",
+  iconStyleTone = "auto",
+  iconTintColor = "#0A84FF",
   dataUrl,
   size = 48,
   trashCount = 0,
@@ -150,41 +156,168 @@ export const AppIcon: React.FC<AppIconProps> = ({
 
   const dim = { width: size, height: size, borderRadius: size * 0.225 };
   const dropShadow = "drop-shadow(0 3px 6px rgba(0,0,0,0.3))";
+  const effectiveStyle = iconStyle || "default";
+  const effectiveTone =
+    iconStyleTone === "light" || iconStyleTone === "dark" ? iconStyleTone : "dark";
+  const tintHex = /^#[0-9a-fA-F]{6}$/.test(iconTintColor || "")
+    ? iconTintColor!
+    : "#0A84FF";
+
+  const wrapStyled = (inner: React.ReactNode) => {
+    if (effectiveStyle === "default") return inner;
+    if (effectiveStyle === "dark") {
+      return (
+        <div
+          style={{
+            ...dim,
+            position: "relative",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            overflow: "hidden",
+            background: "linear-gradient(180deg, #25272E 0%, #101116 100%)",
+            border: "1px solid rgba(255,255,255,0.18)",
+            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18), 0 3px 8px rgba(0,0,0,0.35)",
+          }}
+        >
+          <div style={{ width: size * 0.84, height: size * 0.84, filter: "contrast(1.08) brightness(0.92)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            {inner}
+          </div>
+        </div>
+      );
+    }
+    if (effectiveStyle === "clear") {
+      const isLightClear = effectiveTone === "light";
+      return (
+        <div
+          style={{
+            ...dim,
+            position: "relative",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            overflow: "hidden",
+            background: isLightClear
+              ? "linear-gradient(160deg, rgba(255,255,255,0.58), rgba(215,222,235,0.34))"
+              : "linear-gradient(160deg, rgba(255,255,255,0.22), rgba(40,46,60,0.42))",
+            border: isLightClear
+              ? "1px solid rgba(255,255,255,0.72)"
+              : "1px solid rgba(255,255,255,0.28)",
+            boxShadow: "inset 0 1px 1px rgba(255,255,255,0.5), 0 3px 8px rgba(0,0,0,0.22)",
+          }}
+        >
+          <div
+            style={{
+              width: size * 0.86,
+              height: size * 0.86,
+              filter: isLightClear
+                ? "grayscale(1) brightness(1.18) contrast(0.92)"
+                : "grayscale(1) brightness(1.08) contrast(1.05)",
+              opacity: 0.9,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            {inner}
+          </div>
+        </div>
+      );
+    }
+    // "tinted" style
+    const isLightTint = effectiveTone === "light";
+    return (
+      <div
+        style={{
+          ...dim,
+          position: "relative",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          overflow: "hidden",
+          background: isLightTint ? `${tintHex}38` : `linear-gradient(180deg, ${tintHex}44, rgba(12,14,20,0.88))`,
+          border: `1px solid ${tintHex}AA`,
+          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.36), 0 3px 8px rgba(0,0,0,0.28)`,
+        }}
+      >
+        <div
+          style={{
+            width: size * 0.86,
+            height: size * 0.86,
+            filter: "grayscale(1) contrast(1.15) brightness(1.08)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {inner}
+        </div>
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            background: tintHex,
+            mixBlendMode: "color",
+            opacity: 0.92,
+            pointerEvents: "none",
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            background: `linear-gradient(180deg, ${tintHex}2E, transparent 60%)`,
+            pointerEvents: "none",
+          }}
+        />
+      </div>
+    );
+  };
 
   if (whiteSurUrl) {
-    return (
+    return wrapStyled(
       <img
         src={whiteSurUrl}
         alt={name}
         draggable={false}
+        decoding="sync"
         style={{
-          width: size,
-          height: size,
+          width: effectiveStyle === "default" ? size : "100%",
+          height: effectiveStyle === "default" ? size : "100%",
           display: "block",
           objectFit: "contain",
-          filter: dropShadow,
+          imageRendering: "auto",
+          filter: effectiveStyle === "default" ? dropShadow : undefined,
         }}
       />
     );
   }
 
   if (src) {
-    return (
+    return wrapStyled(
       <div
         style={{
-          ...dim,
+          width: effectiveStyle === "default" ? size : "100%",
+          height: effectiveStyle === "default" ? size : "100%",
+          borderRadius: effectiveStyle === "default" ? size * 0.225 : 0,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
           overflow: "hidden",
-          filter: dropShadow,
+          filter: effectiveStyle === "default" ? dropShadow : undefined,
         }}
       >
         <img
           src={src}
           alt={name}
           draggable={false}
-          style={{ width: size * 0.94, height: size * 0.94, objectFit: "contain" }}
+          decoding="sync"
+          style={{
+            width: "94%",
+            height: "94%",
+            objectFit: "contain",
+            imageRendering: "auto",
+          }}
         />
       </div>
     );

@@ -16,6 +16,25 @@ pub struct LyricsPayload {
     pub track_key: String,
     pub lines: Vec<LyricLine>,
     pub found: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lrc_duration_secs: Option<f64>,
+    pub is_music_video: bool,
+    pub auto_sync_offset_secs: f64,
+}
+
+pub fn compute_auto_sync_offset(media_dur: f64, lrc_dur: Option<f64>, is_mv: bool) -> f64 {
+    if is_mv {
+        if let Some(ld) = lrc_dur {
+            let diff = media_dur - ld;
+            if ld > 20.0 && diff > 4.0 && diff <= 55.0 {
+                // MVs typically have cinematic intros accounting for ~62% of the extra runtime
+                let est = -(diff * 0.62).clamp(0.0, 26.0);
+                return (est * 10.0).round() / 10.0;
+            }
+        }
+    }
+    // Standard subtle lead to compensate Windows SMTC timeline polling latency
+    0.3
 }
 
 fn cache() -> &'static Mutex<HashMap<String, LyricsPayload>> {
@@ -26,6 +45,147 @@ fn cache() -> &'static Mutex<HashMap<String, LyricsPayload>> {
 fn in_flight() -> &'static Mutex<HashSet<String>> {
     static FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     FLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn is_likely_non_music_media(title: &str, artist: &str) -> bool {
+    let combined = format!("{} {}", title, artist).to_lowercase();
+    const NON_MUSIC_KEYWORDS: &[&str] = &[
+        "highlight",
+        "highlights",
+        "full match",
+        "extended highlights",
+        "sepak bola",
+        "football",
+        "soccer",
+        "timnas",
+        "premier league",
+        "champions league",
+        "europa league",
+        "la liga",
+        "serie a",
+        "bundesliga",
+        "liga 1",
+        "liga champions",
+        "piala dunia",
+        "world cup",
+        "euro 20",
+        "copa america",
+        "afc asian",
+        "matchday",
+        "all goals",
+        "goals & highlights",
+        "goal highlight",
+        "penalty shootout",
+        "efootball",
+        "ea fc",
+        "fifa 2",
+        "nba highlight",
+        "basketball highlight",
+        "motogp",
+        "formula 1",
+        "f1 highlight",
+        "ufc ",
+        "badminton highlight",
+        "podcast",
+        "gameplay",
+        "walkthrough",
+        "playthrough",
+        "tutorial",
+        "how to ",
+        "cara membuat",
+        "cara ",
+        "unboxing",
+        "review ",
+        "vlog",
+        "daily vlog",
+        "reaction",
+        "reacts to",
+        "interview",
+        "wawancara",
+        "press conference",
+        "official trailer",
+        "teaser trailer",
+        "movie trailer",
+        "film trailer",
+        "breaking news",
+        "berita terbaru",
+        "livestream",
+        "live stream",
+        "asmr",
+        "mukbang",
+        "funny moments",
+        "compilation",
+        "top 10 ",
+        "documentary",
+        "explainer",
+        "stand up comedy",
+    ];
+    if NON_MUSIC_KEYWORDS.iter().any(|kw| combined.contains(kw)) {
+        return true;
+    }
+
+    // Detect sports scorelines like "Arsenal vs Chelsea 2-1" or "Indonesia 3 - 0 Vietnam"
+    let has_vs = combined.contains(" vs ") || combined.contains(" vs. ") || combined.contains(" v ");
+    let bytes = combined.as_bytes();
+    let has_scoreline = bytes.windows(3).any(|w| {
+        w[0].is_ascii_digit() && w[1] == b'-' && w[2].is_ascii_digit()
+    }) || bytes.windows(5).any(|w| {
+        w[0].is_ascii_digit()
+            && w[1] == b' '
+            && w[2] == b'-'
+            && w[3] == b' '
+            && w[4].is_ascii_digit()
+    });
+    if has_vs && has_scoreline {
+        return true;
+    }
+    false
+}
+
+pub fn is_music_video_title(title: &str) -> bool {
+    let l = title.to_lowercase();
+    l.contains("official music video")
+        || l.contains("music video")
+        || l.contains("official video")
+        || l.contains("official mv")
+        || l.contains("m/v")
+        || l.contains("[mv]")
+        || l.contains("(mv)")
+        || l.contains("【mv】")
+        || l.ends_with(" mv")
+        || l.contains(" mv ")
+        || l.contains(" pv")
+}
+
+fn normalized_tokens(s: &str) -> HashSet<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| tok.chars().count() >= 2)
+        .filter(|tok| {
+            !matches!(
+                *tok,
+                "the" | "and" | "for" | "with" | "from" | "feat" | "ft" | "official" | "video"
+                    | "music" | "lyric" | "lyrics" | "lirik" | "audio" | "mv" | "hd" | "4k"
+            )
+        })
+        .map(|tok| tok.to_string())
+        .collect()
+}
+
+fn title_token_overlap(query_title: &str, candidate_title: &str) -> f32 {
+    let qt = normalized_tokens(query_title);
+    let ct = normalized_tokens(candidate_title);
+    if qt.is_empty() || ct.is_empty() {
+        let ql = query_title.trim().to_lowercase();
+        let cl = candidate_title.trim().to_lowercase();
+        if !ql.is_empty() && !cl.is_empty() && ql == cl {
+            return 1.0;
+        }
+        return 0.0;
+    }
+    let shared = qt.intersection(&ct).count() as f32;
+    let denom = qt.len().max(ct.len()) as f32;
+    shared / denom
 }
 
 pub fn make_track_key(title: &str, artist: &str) -> String {
@@ -751,7 +911,11 @@ pub fn synthesize_timed_lines_from_plain(plain: &str, duration_secs: f64) -> Vec
         .collect()
 }
 
-fn fetch_lrclib_exact(track: &str, artist: &str, duration_secs: f64) -> Option<Vec<LyricLine>> {
+fn fetch_lrclib_exact(
+    track: &str,
+    artist: &str,
+    duration_secs: f64,
+) -> Option<(Vec<LyricLine>, Option<f64>)> {
     if track.trim().is_empty() || artist.trim().is_empty() || duration_secs <= 5.0 {
         return None;
     }
@@ -763,11 +927,12 @@ fn fetch_lrclib_exact(track: &str, artist: &str, duration_secs: f64) -> Option<V
     );
     let raw = http_get_https("lrclib.net", &pq)?;
     let item: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let lrc_dur = item.get("duration").and_then(|v| v.as_f64()).filter(|&d| d > 0.0);
     if let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
         if !synced.trim().is_empty() {
             let parsed = parse_lrc(synced);
             if !parsed.is_empty() {
-                return Some(parsed);
+                return Some((parsed, lrc_dur));
             }
         }
     }
@@ -775,7 +940,7 @@ fn fetch_lrclib_exact(track: &str, artist: &str, duration_secs: f64) -> Option<V
         if !plain.trim().is_empty() {
             let parsed = synthesize_timed_lines_from_plain(plain, duration_secs);
             if !parsed.is_empty() {
-                return Some(parsed);
+                return Some((parsed, lrc_dur));
             }
         }
     }
@@ -788,14 +953,17 @@ fn pick_best_lrclib_items(
     artist_hint: &str,
     duration_secs: f64,
     allow_plain_fallback: bool,
-) -> Option<Vec<LyricLine>> {
-    let tl = track_hint.to_lowercase();
-    let al = artist_hint.to_lowercase();
+    is_mv: bool,
+) -> Option<(Vec<LyricLine>, Option<f64>)> {
+    let tl = track_hint.trim().to_lowercase();
+    let al = artist_hint.trim().to_lowercase();
+    let max_dur_diff = if is_mv { 55.0 } else { 22.0 };
+    const MIN_CONFIDENCE_SCORE: i32 = 45;
 
     let mut best_synced_score = i32::MIN;
-    let mut best_synced: Option<String> = None;
+    let mut best_synced: Option<(String, Option<f64>)> = None;
     let mut best_plain_score = i32::MIN;
-    let mut best_plain: Option<String> = None;
+    let mut best_plain: Option<(String, Option<f64>)> = None;
 
     for item in items {
         let name = item
@@ -803,65 +971,97 @@ fn pick_best_lrclib_items(
             .or_else(|| item.get("name"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
+            .trim()
             .to_lowercase();
         let art = item
             .get("artistName")
             .and_then(|v| v.as_str())
             .unwrap_or("")
+            .trim()
             .to_lowercase();
+        if name.is_empty() {
+            continue;
+        }
 
-        let mut score = 0i32;
-        if !tl.is_empty() && (name.contains(&tl) || tl.contains(&name)) {
-            score += 40;
-            if name == tl {
-                score += 15;
+        // Strict duration sanity check to prevent unrelated songs/highlights matching
+        let mut dur_score = 0i32;
+        let item_dur = item.get("duration").and_then(|v| v.as_f64()).filter(|&d| d > 0.0);
+        if duration_secs > 15.0 {
+            if let Some(d) = item_dur {
+                let diff = (d - duration_secs).abs();
+                if diff > max_dur_diff {
+                    continue;
+                }
+                dur_score = if diff <= 3.0 {
+                    35
+                } else if diff <= 10.0 {
+                    22
+                } else if diff <= 20.0 {
+                    12
+                } else {
+                    -8
+                };
             }
         }
-        if !al.is_empty() && (art.contains(&al) || name.contains(&al) || al.contains(&art)) {
+
+        // Strict title token overlap / exact containment
+        let overlap = title_token_overlap(&tl, &name);
+        let exact_match = !tl.is_empty() && name == tl;
+        let safe_contain = !tl.is_empty()
+            && tl.chars().count() >= 4
+            && name.chars().count() >= 4
+            && (name.contains(&tl) || tl.contains(&name));
+
+        if !exact_match && !safe_contain && overlap < 0.50 {
+            continue;
+        }
+
+        let mut score = dur_score;
+        if exact_match {
+            score += 55;
+        } else if safe_contain {
+            score += 42;
+        } else {
+            score += (overlap * 40.0).round() as i32;
+        }
+        if !al.is_empty()
+            && !art.is_empty()
+            && (art.contains(&al) || name.contains(&al) || al.contains(&art))
+        {
             score += 30;
         }
-        if duration_secs > 10.0 {
-            if let Some(d) = item.get("duration").and_then(|v| v.as_f64()) {
-                let diff = (d - duration_secs).abs();
-                if diff <= 3.0 {
-                    score += 35;
-                } else if diff <= 10.0 {
-                    score += 22;
-                } else if diff <= 18.0 {
-                    score += 12;
-                } else {
-                    score -= 12;
-                }
-            }
+
+        if score < MIN_CONFIDENCE_SCORE {
+            continue;
         }
 
         if let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
             if !synced.trim().is_empty() && score > best_synced_score {
                 best_synced_score = score;
-                best_synced = Some(synced.to_string());
+                best_synced = Some((synced.to_string(), item_dur));
             }
         }
         if allow_plain_fallback {
             if let Some(plain) = item.get("plainLyrics").and_then(|v| v.as_str()) {
                 if !plain.trim().is_empty() && score > best_plain_score {
                     best_plain_score = score;
-                    best_plain = Some(plain.to_string());
+                    best_plain = Some((plain.to_string(), item_dur));
                 }
             }
         }
     }
 
-    if let Some(lrc) = best_synced {
+    if let Some((lrc, dur)) = best_synced {
         let parsed = parse_lrc(&lrc);
         if !parsed.is_empty() {
-            return Some(parsed);
+            return Some((parsed, dur));
         }
     }
     if allow_plain_fallback {
-        if let Some(plain) = best_plain {
+        if let Some((plain, dur)) = best_plain {
             let parsed = synthesize_timed_lines_from_plain(&plain, duration_secs);
             if !parsed.is_empty() {
-                return Some(parsed);
+                return Some((parsed, dur));
             }
         }
     }
@@ -874,11 +1074,19 @@ fn search_lrclib_path(
     artist_hint: &str,
     duration_secs: f64,
     allow_plain_fallback: bool,
-) -> Option<Vec<LyricLine>> {
+    is_mv: bool,
+) -> Option<(Vec<LyricLine>, Option<f64>)> {
     let raw = http_get_https("lrclib.net", pq)?;
     let arr: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let items = arr.as_array()?;
-    pick_best_lrclib_items(items, track_hint, artist_hint, duration_secs, allow_plain_fallback)
+    pick_best_lrclib_items(
+        items,
+        track_hint,
+        artist_hint,
+        duration_secs,
+        allow_plain_fallback,
+        is_mv,
+    )
 }
 
 fn fetch_lyrics_ovh(artist: &str, track: &str, duration_secs: f64) -> Option<Vec<LyricLine>> {
@@ -926,6 +1134,22 @@ pub fn request_lyrics_async(app: AppHandle, title: String, artist: String, durat
             return;
         }
     }
+    if is_likely_non_music_media(&title, &artist) {
+        let payload = LyricsPayload {
+            track_key: key.clone(),
+            lines: Vec::new(),
+            found: false,
+            lrc_duration_secs: None,
+            is_music_video: false,
+            auto_sync_offset_secs: 0.0,
+        };
+        if let Ok(mut c) = cache().lock() {
+            c.insert(key.clone(), payload.clone());
+        }
+        let _ = app.emit("yangitu:lyrics-updated", payload);
+        return;
+    }
+
     if let Ok(mut fl) = in_flight().lock() {
         if !fl.insert(key.clone()) {
             return;
@@ -933,6 +1157,7 @@ pub fn request_lyrics_async(app: AppHandle, title: String, artist: String, durat
     }
 
     std::thread::spawn(move || {
+        let is_mv = is_music_video_title(&title);
         let (clean_track, clean_artist, combined) = clean_media_query(&title, &artist);
         let bare_track = strip_parenthetical(&clean_track);
         let bare_artist = strip_parenthetical(&clean_artist);
@@ -947,7 +1172,7 @@ pub fn request_lyrics_async(app: AppHandle, title: String, artist: String, durat
                 percent_encode(&clean_track),
                 percent_encode(&clean_artist)
             );
-            lines = search_lrclib_path(&pq, &clean_track, &clean_artist, duration_secs, false);
+            lines = search_lrclib_path(&pq, &clean_track, &clean_artist, duration_secs, false, is_mv);
         }
 
         // Stage 3: Swapped artist/title order (fixes YouTube "Song - Artist" vs "Artist - Song")
@@ -957,25 +1182,25 @@ pub fn request_lyrics_async(app: AppHandle, title: String, artist: String, durat
                 percent_encode(&clean_artist),
                 percent_encode(&clean_track)
             );
-            lines = search_lrclib_path(&pq, &clean_artist, &clean_track, duration_secs, false);
+            lines = search_lrclib_path(&pq, &clean_artist, &clean_track, duration_secs, false, is_mv);
         }
 
         // Stage 4: Combined search query (allow plainLyrics fallback if no synced found)
         if lines.is_none() && !combined.is_empty() {
             let pq = format!("/api/search?q={}", percent_encode(&combined));
-            lines = search_lrclib_path(&pq, &clean_track, &clean_artist, duration_secs, true);
+            lines = search_lrclib_path(&pq, &clean_track, &clean_artist, duration_secs, true, is_mv);
         }
 
         // Stage 5: Title-only duration-matched search (great for ID/JP/KR YouTube channel uploaders!)
         if lines.is_none() && !bare_track.is_empty() {
             let pq = format!("/api/search?track_name={}", percent_encode(&bare_track));
-            lines = search_lrclib_path(&pq, &bare_track, &bare_artist, duration_secs, true);
+            lines = search_lrclib_path(&pq, &bare_track, &bare_artist, duration_secs, true, is_mv);
         }
 
         // Stage 5b: Swapped bare artist as title-only search
         if lines.is_none() && !bare_artist.is_empty() && bare_artist != bare_track {
             let pq = format!("/api/search?track_name={}", percent_encode(&bare_artist));
-            lines = search_lrclib_path(&pq, &bare_artist, &bare_track, duration_secs, true);
+            lines = search_lrclib_path(&pq, &bare_artist, &bare_track, duration_secs, true, is_mv);
         }
 
         // Stage 5c: Multi-segment Dangdut / Koplo / Indonesian YouTube candidates
@@ -991,18 +1216,18 @@ pub fn request_lyrics_async(app: AppHandle, title: String, artist: String, durat
                         percent_encode(cand_track),
                         percent_encode(cand_artist)
                     );
-                    lines = search_lrclib_path(&pq, cand_track, cand_artist, duration_secs, false);
+                    lines = search_lrclib_path(&pq, cand_track, cand_artist, duration_secs, false, is_mv);
                     if lines.is_none() {
                         let q = format!("{} {}", cand_track, cand_artist);
                         let pq_q = format!("/api/search?q={}", percent_encode(&q));
-                        lines = search_lrclib_path(&pq_q, cand_track, cand_artist, duration_secs, true);
+                        lines = search_lrclib_path(&pq_q, cand_track, cand_artist, duration_secs, true, is_mv);
                     }
                 } else {
                     let pq = format!("/api/search?q={}", percent_encode(cand_track));
-                    lines = search_lrclib_path(&pq, cand_track, "", duration_secs, true);
+                    lines = search_lrclib_path(&pq, cand_track, "", duration_secs, true, is_mv);
                     if lines.is_none() {
                         let pq_t = format!("/api/search?track_name={}", percent_encode(cand_track));
-                        lines = search_lrclib_path(&pq_t, cand_track, "", duration_secs, true);
+                        lines = search_lrclib_path(&pq_t, cand_track, "", duration_secs, true, is_mv);
                     }
                 }
             }
@@ -1011,23 +1236,30 @@ pub fn request_lyrics_async(app: AppHandle, title: String, artist: String, durat
         // Stage 6: Secondary clean API fallback (lyrics.ovh) for Indonesian / Japanese / Korean songs
         if lines.is_none() && !bare_artist.is_empty() && !bare_track.is_empty() {
             lines = fetch_lyrics_ovh(&bare_artist, &bare_track, duration_secs)
-                .or_else(|| fetch_lyrics_ovh(&bare_track, &bare_artist, duration_secs));
+                .or_else(|| fetch_lyrics_ovh(&bare_track, &bare_artist, duration_secs))
+                .map(|l| (l, None));
         }
 
-        if let Some(ref mut l) = lines {
+        if let Some((ref mut l, _)) = lines {
             crate::transliterate::romanize_song_lines(l);
         }
 
         let payload = match lines {
-            Some(l) => LyricsPayload {
+            Some((l, lrc_dur)) => LyricsPayload {
                 track_key: key.clone(),
                 lines: l,
                 found: true,
+                lrc_duration_secs: lrc_dur,
+                is_music_video: is_mv,
+                auto_sync_offset_secs: compute_auto_sync_offset(duration_secs, lrc_dur, is_mv),
             },
             None => LyricsPayload {
                 track_key: key.clone(),
                 lines: Vec::new(),
                 found: false,
+                lrc_duration_secs: None,
+                is_music_video: is_mv,
+                auto_sync_offset_secs: 0.0,
             },
         };
 
@@ -1155,5 +1387,74 @@ mod tests {
             !c4.iter().any(|(t, _)| t.to_lowercase().contains("koplo")),
             "koplo segment should be filtered: {c4:?}"
         );
+    }
+
+    #[test]
+    fn rejects_football_highlights_and_non_music_videos() {
+        assert!(is_likely_non_music_media(
+            "Arsenal vs Chelsea 2-1 | Extended Highlights | Premier League",
+            "Sky Sports"
+        ));
+        assert!(is_likely_non_music_media(
+            "HIGHLIGHT Timnas Indonesia U23 vs Australia Full Match",
+            "RCTI"
+        ));
+        assert!(is_likely_non_music_media(
+            "Rust Async Tutorial - Complete Walkthrough",
+            "Tech Channel"
+        ));
+        assert!(is_likely_non_music_media(
+            "Podcast Malam Bersama Teman",
+            "YouTube"
+        ));
+        assert!(!is_likely_non_music_media(
+            "Hati-Hati di Jalan (Official Music Video)",
+            "Tulus"
+        ));
+        assert!(is_music_video_title(
+            "Hati-Hati di Jalan (Official Music Video)"
+        ));
+        assert!(!is_music_video_title("Hati-Hati di Jalan"));
+    }
+
+    #[test]
+    fn rejects_unrelated_foreign_lrclib_candidates() {
+        let items = vec![
+            serde_json::json!({
+                "trackName": "La Vie En Rose",
+                "artistName": "Edith Piaf",
+                "duration": 200.0,
+                "syncedLyrics": "[00:01.00] Des yeux qui font baisser les miens"
+            }),
+            serde_json::json!({
+                "trackName": "Goal",
+                "artistName": "Random Band",
+                "duration": 180.0,
+                "syncedLyrics": "[00:01.00] Wrong duration song"
+            }),
+        ];
+        // Unrelated French song must be rejected even if duration is close
+        assert!(
+            pick_best_lrclib_items(&items, "Barcelona vs Madrid", "Sports", 200.0, true, false)
+                .is_none()
+        );
+        // Huge duration mismatch must be rejected
+        assert!(
+            pick_best_lrclib_items(&items, "La Vie En Rose", "Edith Piaf", 480.0, true, false)
+                .is_none()
+        );
+        // Legitimate close MV match must succeed
+        let ok = pick_best_lrclib_items(&items, "La Vie En Rose", "Edith Piaf", 240.0, true, true);
+        assert!(ok.is_some());
+        let (_, lrc_dur) = ok.unwrap();
+        assert_eq!(lrc_dur, Some(200.0));
+    }
+
+    #[test]
+    fn computes_auto_sync_offset_for_mv_and_audio() {
+        let mv_off = compute_auto_sync_offset(240.0, Some(200.0), true);
+        assert!(mv_off < -20.0 && mv_off >= -26.0, "got {mv_off}");
+        let audio_off = compute_auto_sync_offset(200.0, Some(200.0), false);
+        assert!((audio_off - 0.3).abs() < 0.01, "got {audio_off}");
     }
 }

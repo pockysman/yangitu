@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $root "dist-installer") | O
 & $iscc (Join-Path $root "installer\yangitu.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
 
-$setupExe = Join-Path $root "dist-installer\Yangitu-Setup-1.2.0.exe"
+$setupExe = Join-Path $root "dist-installer\Yangitu-Setup-1.3.0.exe"
 if (-not (Test-Path $setupExe)) { throw "Expected installer not found: $setupExe" }
 
 $info = Get-Item $setupExe

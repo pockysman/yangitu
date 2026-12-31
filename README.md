@@ -6,7 +6,7 @@
 
 **A lightweight, native Rust macOS-inspired Liquid Glass desktop shell for Windows 11 — featuring an OLED Dynamic Island, smooth Dock, and unified Status Pills.**
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.0-0A84FF?style=flat-square&logo=github)](https://github.com/pockysman/yangitu/releases/latest)
+[![Latest Release](https://img.shields.io/badge/release-v1.3.0-0A84FF?style=flat-square&logo=github)](https://github.com/pockysman/yangitu/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-30D158?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4?style=flat-square&logo=windows11)](https://github.com/pockysman/yangitu/releases/latest)
 [![Built with Rust & Tauri 2](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-DEA584?style=flat-square&logo=rust)](src-tauri/Cargo.toml)
@@ -160,15 +160,15 @@ flowchart TD
 
 ## Installation
 
-1. Download **`Yangitu-Setup-1.2.0.exe`** from the [Latest Release](https://github.com/pockysman/yangitu/releases/latest).
+1. Download **`Yangitu-Setup-1.3.0.exe`** from the [Latest Release](https://github.com/pockysman/yangitu/releases/latest).
 2. Run the installer — no administrator privileges are required.
    - Upgrading from an older version automatically removes the previous build before installing the new release.
    - When setup finishes, Yangitu launches directly into **Quick Start Settings**.
 3. If Windows SmartScreen appears for an unsigned open-source installer, click **More info** → **Run anyway**.
 
-**Release Checksum (`v1.2.0`):**
-- File: `Yangitu-Setup-1.2.0.exe` (`11.67 MB` / `12,238,727 bytes`)
-- SHA-256: `7274D0F142D5827D779F4B49BD270B5B2DBA869960BA915294BA969D835DCCAF`
+**Release Checksum (`v1.3.0`):**
+- File: `Yangitu-Setup-1.3.0.exe` (`11.76 MB` / `12,330,035 bytes`)
+- SHA-256: `C67767EBD8C04BC55E7A67D51304C47B24099DF58FA08EEF312BE77E9CAF7A19`
 
 **Requirements:** Windows 11 (64-bit) with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11).
 
@@ -213,7 +213,7 @@ cargo test --lib --manifest-path src-tauri/Cargo.toml
 # Build production frontend bundle
 npm run build
 
-# Build Windows Setup installer (dist-installer/Yangitu-Setup-1.2.0.exe)
+# Build Windows Setup installer (dist-installer/Yangitu-Setup-1.3.0.exe)
 npm run build:installer
 ```
 

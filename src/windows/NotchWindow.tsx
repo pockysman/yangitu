@@ -22,6 +22,7 @@ import {
   Send,
   Share2,
   Star,
+  StickyNote,
   Sun,
   Trash2,
   Upload,
@@ -36,6 +37,7 @@ import {
   onLyricsUpdated,
   onNotchOpenTab,
   onNotchProximity,
+  onNotchForceCollapse,
   onNotifHistoryUpdated,
   onScreenshotNotif,
   onSocialNotif,
@@ -52,13 +54,53 @@ import type {
   QuickShareStatus,
   ScreenshotEvent,
   SocialNotifEvent,
+  StickyNoteItem,
   UpdateInfo,
 } from "../types";
 
-type NotchTab = "media" | "notifs" | "focus" | "quick-share" | "calendar";
+type NotchTab = "media" | "notifs" | "focus" | "quick-share" | "calendar" | "notes";
 type FocusProfile = "dnd" | "work" | "study";
 
-const ALL_TABS: NotchTab[] = ["media", "notifs", "focus", "quick-share", "calendar"];
+const ALL_TABS: NotchTab[] = ["media", "notifs", "focus", "quick-share", "calendar", "notes"];
+
+let cachedMeasureCanvas: HTMLCanvasElement | null = null;
+function measureLyricTextWidth(text: string, fontSize: number): number {
+  if (!text) return 0;
+  try {
+    if (!cachedMeasureCanvas) {
+      cachedMeasureCanvas = document.createElement("canvas");
+    }
+    const ctx = cachedMeasureCanvas.getContext("2d");
+    if (ctx) {
+      ctx.font = `600 ${fontSize}px "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`;
+      return ctx.measureText(text).width;
+    }
+  } catch {
+    // Fallback below if canvas unavailable
+  }
+  return text.length * (fontSize * 0.62);
+}
+
+const STICKY_COLORS: Record<string, { bg: string; border: string; dot: string; text: string }> = {
+  yellow: { bg: "rgba(255, 214, 10, 0.22)", border: "rgba(255, 214, 10, 0.45)", dot: "#FFD60A", text: "#FFF8CC" },
+  green: { bg: "rgba(48, 209, 88, 0.2)", border: "rgba(48, 209, 88, 0.42)", dot: "#30D158", text: "#DCFCE7" },
+  blue: { bg: "rgba(100, 210, 255, 0.2)", border: "rgba(100, 210, 255, 0.42)", dot: "#64D2FF", text: "#E0F2FE" },
+  pink: { bg: "rgba(255, 55, 95, 0.22)", border: "rgba(255, 55, 95, 0.42)", dot: "#FF375F", text: "#FFE4EC" },
+  purple: { bg: "rgba(191, 90, 242, 0.22)", border: "rgba(191, 90, 242, 0.44)", dot: "#BF5AF2", text: "#F3E8FF" },
+};
+
+function socialAppMeta(app: string): { bg: string; grad: string; label: string; accent: string } {
+  switch (app) {
+    case "discord":
+      return { bg: "#5865F2", grad: "linear-gradient(135deg, #5865F2 0%, #3C45A5 100%)", label: "Discord", accent: "#8E9BFF" };
+    case "telegram":
+      return { bg: "#26A5E4", grad: "linear-gradient(135deg, #26A5E4 0%, #1B7FB2 100%)", label: "Telegram", accent: "#5EC8FF" };
+    case "line":
+      return { bg: "#06C755", grad: "linear-gradient(135deg, #06C755 0%, #049B42 100%)", label: "LINE", accent: "#4ADE80" };
+    default:
+      return { bg: "#25D366", grad: "linear-gradient(135deg, #25D366 0%, #128C7E 100%)", label: "WhatsApp", accent: "#34C759" };
+  }
+}
 
 function formatRelTime(tsMs: number, now: number, lang: string): string {
   const diff = Math.max(0, Math.floor((now - tsMs) / 1000));
@@ -277,6 +319,49 @@ export const NotchWindow: React.FC = () => {
   const [optimisticSeek, setOptimisticSeek] = useState<{ secs: number; atMs: number } | null>(null);
   const scrubTrackRef = useRef<HTMLDivElement>(null);
 
+  // Sticky Notes state
+  const stickyNotes: StickyNoteItem[] = config.notch.sticky_notes || [];
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [noteText, setNoteText] = useState("");
+  const [noteColor, setNoteColor] = useState("yellow");
+  const [noteFocused, setNoteFocused] = useState(false);
+  const noteSaveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (noteFocused) return;
+    if (activeNoteId) {
+      const found = stickyNotes.find((n) => n.id === activeNoteId);
+      if (found) {
+        setNoteText(found.text);
+        setNoteColor(found.color || "yellow");
+        return;
+      }
+    }
+    if (stickyNotes.length > 0) {
+      setActiveNoteId(stickyNotes[0].id);
+      setNoteText(stickyNotes[0].text);
+      setNoteColor(stickyNotes[0].color || "yellow");
+    } else {
+      setActiveNoteId(null);
+      setNoteText("");
+      setNoteColor("yellow");
+    }
+  }, [stickyNotes, activeNoteId, noteFocused]);
+
+  const scheduleSaveNote = (id: string | null, text: string, color: string) => {
+    if (noteSaveTimerRef.current) window.clearTimeout(noteSaveTimerRef.current);
+    noteSaveTimerRef.current = window.setTimeout(() => {
+      api
+        .saveStickyNote(id, text, color)
+        .then((list) => {
+          if (!id && list.length > 0) {
+            setActiveNoteId(list[0].id);
+          }
+        })
+        .catch(() => {});
+    }, 320);
+  };
+
   // Focus Mode state
   const [focusActive, setFocusActive] = useState(false);
   const [focusProfile, setFocusProfile] = useState<FocusProfile>("dnd");
@@ -305,6 +390,15 @@ export const NotchWindow: React.FC = () => {
   const ssTimer = useRef<number | null>(null);
   const updateTimer = useRef<number | null>(null);
   const noticeTimer = useRef<number | null>(null);
+  const configRef = useRef(config);
+  configRef.current = config;
+  const noteFocusedRef = useRef(noteFocused);
+  noteFocusedRef.current = noteFocused;
+  const addingAptRef = useRef(false);
+  addingAptRef.current = addingApt;
+  const activeImportantRef = useRef<"none" | "social" | "screenshot" | "update" | "hud-important" | "hud-transient">("none");
+  const notifQueueRef = useRef<Array<{ kind: "social" | "hud" | "screenshot" | "update"; payload: unknown; durationMs: number }>>([]);
+  const advanceQueueRef = useRef<() => void>(() => {});
   const prevMediaSig = useRef<string>("");
   const lyricViewportRef = useRef<HTMLDivElement>(null);
   const lyricTextRef = useRef<HTMLSpanElement>(null);
@@ -367,58 +461,174 @@ export const NotchWindow: React.FC = () => {
     const unlistenLyrics = onLyricsUpdated((payload) => { if (mounted) setLyrics(payload); });
     const unlistenGcal = onGCalUpdated((evs) => { if (mounted) setGcalEvents(evs); });
     const unlistenHist = onNotifHistoryUpdated((items) => { if (mounted) setNotifHistory(items); });
-    const unlistenSocial = onSocialNotif((ev) => {
-      if (!mounted) return;
+    const showSocialNow = (ev: SocialNotifEvent, durationMs: number) => {
+      activeImportantRef.current = "social";
       setSocialNotif(ev);
       setExpanded(false);
       if (socialTimer.current) window.clearTimeout(socialTimer.current);
-      const ms = ev.kind === "call" ? 18000 : 6500;
-      socialTimer.current = window.setTimeout(() => {
-        if (mounted) setSocialNotif(null);
-      }, ms);
-    });
-    const unlistenSs = onScreenshotNotif((ev) => {
-      if (!mounted) return;
+      if (durationMs > 0) {
+        socialTimer.current = window.setTimeout(() => {
+          if (!mounted) return;
+          setSocialNotif(null);
+          activeImportantRef.current = "none";
+          advanceQueueRef.current();
+        }, durationMs);
+      }
+    };
+
+    const showSsNow = (ev: ScreenshotEvent, durationMs: number) => {
+      activeImportantRef.current = "screenshot";
       setScreenshotNotif(ev);
       setExpanded(false);
       if (ssTimer.current) window.clearTimeout(ssTimer.current);
-      ssTimer.current = window.setTimeout(() => {
-        if (mounted) setScreenshotNotif(null);
-      }, 5000);
+      if (durationMs > 0) {
+        ssTimer.current = window.setTimeout(() => {
+          if (!mounted) return;
+          setScreenshotNotif(null);
+          activeImportantRef.current = "none";
+          advanceQueueRef.current();
+        }, durationMs);
+      }
+    };
+
+    const showHudNow = (evt: HudEvent, durationMs: number, important: boolean) => {
+      activeImportantRef.current = important ? "hud-important" : "hud-transient";
+      setHud(evt);
+      if (hudTimer.current) window.clearTimeout(hudTimer.current);
+      if (durationMs > 0) {
+        hudTimer.current = window.setTimeout(() => {
+          if (!mounted) return;
+          setHud(null);
+          activeImportantRef.current = "none";
+          advanceQueueRef.current();
+        }, durationMs);
+      }
+    };
+
+    advanceQueueRef.current = () => {
+      if (!mounted || activeImportantRef.current !== "none") return;
+      const next = notifQueueRef.current.shift();
+      if (!next) return;
+      if (next.kind === "social") showSocialNow(next.payload as SocialNotifEvent, next.durationMs);
+      else if (next.kind === "screenshot") showSsNow(next.payload as ScreenshotEvent, next.durationMs);
+      else if (next.kind === "hud") showHudNow(next.payload as HudEvent, next.durationMs, true);
+    };
+
+    const unlistenSocial = onSocialNotif((ev) => {
+      if (!mounted) return;
+      const nc = configRef.current.notifications;
+      const rule =
+        ev.kind === "call"
+          ? nc?.calls
+          : ev.app === "discord"
+            ? nc?.discord
+            : ev.app === "telegram"
+              ? nc?.telegram
+              : ev.app === "line"
+                ? nc?.line
+                : nc?.whatsapp;
+      const durSecs = rule ? rule.duration_secs : ev.kind === "call" ? 15 : (nc?.default_duration_secs ?? 3);
+      const ms = durSecs === 0 ? 0 : Math.max(1500, durSecs * 1000);
+      const useQueue = nc?.queue_instead_of_replace ?? true;
+      if (
+        useQueue &&
+        (activeImportantRef.current === "social" ||
+          activeImportantRef.current === "screenshot" ||
+          activeImportantRef.current === "hud-important")
+      ) {
+        notifQueueRef.current.push({ kind: "social", payload: ev, durationMs: ms });
+        return;
+      }
+      showSocialNow(ev, ms);
+    });
+    const unlistenSs = onScreenshotNotif((ev) => {
+      if (!mounted) return;
+      const nc = configRef.current.notifications;
+      const sysSecs = nc?.system_duration_secs ?? 3.5;
+      const ms = sysSecs === 0 ? 0 : Math.max(2000, sysSecs * 1000);
+      if (
+        (nc?.queue_instead_of_replace ?? true) &&
+        (activeImportantRef.current === "social" || activeImportantRef.current === "hud-important")
+      ) {
+        notifQueueRef.current.push({ kind: "screenshot", payload: ev, durationMs: ms });
+        return;
+      }
+      showSsNow(ev, ms);
     });
     const showUpdateBanner = (info: UpdateInfo) => {
       if (!mounted || !info.has_update) return;
+      activeImportantRef.current = "update";
       setUpdateNotif(info);
       setExpanded(false);
       if (updateTimer.current) window.clearTimeout(updateTimer.current);
       updateTimer.current = window.setTimeout(() => {
-        if (mounted) setUpdateNotif(null);
+        if (!mounted) return;
+        setUpdateNotif(null);
+        if (activeImportantRef.current === "update") activeImportantRef.current = "none";
+        advanceQueueRef.current();
       }, 10_000);
     };
     api.getUpdateStatus().then(showUpdateBanner).catch(() => {});
     const unlistenUpdate = onUpdateAvailable(showUpdateBanner);
     const unlistenHud = onHudEvent((evt) => {
       if (!mounted) return;
-      setHud(evt);
-      if (hudTimer.current) window.clearTimeout(hudTimer.current);
-      const ms =
-        evt.kind === "energy-saver" || evt.kind === "low-battery"
-          ? 4600
-          : evt.kind === "charging" ||
-              evt.kind === "unplugged" ||
-              evt.kind === "focus-on" ||
-              evt.kind === "focus-off" ||
-              evt.kind === "focus-done" ||
-              evt.kind === "quick-share"
-            ? 2600
-            : 1150;
-      hudTimer.current = window.setTimeout(() => {
-        if (mounted) setHud(null);
-      }, ms);
+      const nc = configRef.current.notifications;
+      const isImportantHud =
+        evt.kind === "energy-saver" ||
+        evt.kind === "low-battery" ||
+        evt.kind === "charging" ||
+        evt.kind === "unplugged" ||
+        evt.kind === "focus-on" ||
+        evt.kind === "focus-off" ||
+        evt.kind === "focus-done" ||
+        evt.kind === "quick-share";
+      const sysMs = (nc?.system_duration_secs ?? 3.5) === 0 ? 0 : Math.max(2000, (nc?.system_duration_secs ?? 3.5) * 1000);
+      const ms = isImportantHud ? sysMs : 1150;
+
+      // Never let transient volume/brightness tweaks overwrite an active Energy Saver / Chat / Screenshot alert!
+      if (
+        !isImportantHud &&
+        (activeImportantRef.current === "social" ||
+          activeImportantRef.current === "screenshot" ||
+          activeImportantRef.current === "hud-important" ||
+          activeImportantRef.current === "update")
+      ) {
+        return;
+      }
+      if (
+        isImportantHud &&
+        (nc?.queue_instead_of_replace ?? true) &&
+        (activeImportantRef.current === "social" ||
+          activeImportantRef.current === "screenshot" ||
+          activeImportantRef.current === "hud-important")
+      ) {
+        notifQueueRef.current.push({ kind: "hud", payload: evt, durationMs: ms });
+        return;
+      }
+      showHudNow(evt, ms, isImportantHud);
     });
     const unlistenProx = onNotchProximity((near) => {
-      if (mounted) setCursorNear(near);
+      if (!mounted) return;
+      setCursorNear(near);
+      if (!near && !addingAptRef.current && !noteFocusedRef.current) {
+        if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
+        leaveTimer.current = window.setTimeout(() => {
+          if (!addingAptRef.current && !noteFocusedRef.current) {
+            setExpanded(false);
+          }
+        }, 160);
+      }
     });
+    const unlistenForceCollapse = onNotchForceCollapse(() => {
+      if (!mounted || addingAptRef.current || noteFocusedRef.current) return;
+      setExpanded(false);
+      setCursorNear(false);
+    });
+    const onWinBlur = () => {
+      if (!mounted || addingAptRef.current || noteFocusedRef.current) return;
+      setExpanded(false);
+    };
+    window.addEventListener("blur", onWinBlur);
     const unlistenStatusVis = onStatusPillsVisible((vis) => {
       if (mounted) setStatusPillsVisible(vis);
     });
@@ -454,6 +664,8 @@ export const NotchWindow: React.FC = () => {
       unlistenUpdate.then((u) => u());
       unlistenHud.then((u) => u());
       unlistenProx.then((u) => u());
+      unlistenForceCollapse.then((u) => u());
+      window.removeEventListener("blur", onWinBlur);
       unlistenStatusVis.then((u) => u());
       window.clearInterval(clockInterval);
       unlistenOpenTab.then((u) => u());
@@ -553,11 +765,17 @@ export const NotchWindow: React.FC = () => {
     api.seekMedia(target).catch(() => {});
   };
 
+  const autoSyncEnabled = config.notch.lyrics_auto_sync ?? true;
+  const trackOffsetVal = config.notch.lyrics_track_offsets?.[trackKey];
+  const manualOffsetSecs = trackOffsetVal !== undefined ? trackOffsetVal : lyricsOffsetSecs;
+  const autoOffsetSecs = autoSyncEnabled && lyrics?.found ? (lyrics.auto_sync_offset_secs ?? 0) : 0;
+  const effectiveLyricOffset = autoOffsetSecs + manualOffsetSecs;
+
   const activeLyricInfo = (() => {
     if (!showLyrics || !hasMedia || !isPlaying || !lyrics?.found || lyrics.track_key !== trackKey || lyrics.lines.length === 0) {
       return null;
     }
-    const t = livePosition + lyricsOffsetSecs;
+    const t = livePosition + effectiveLyricOffset;
     let idx = -1;
     for (let i = 0; i < lyrics.lines.length; i++) {
       if (lyrics.lines[i].time_secs <= t) idx = i;
@@ -584,9 +802,13 @@ export const NotchWindow: React.FC = () => {
       hud?.kind === "focus-off" ||
       hud?.kind === "focus-done" ||
       hud?.kind === "quick-share");
-  const isSsActive = !expanded && !!screenshotNotif;
-  const isUpdateActive = !expanded && !isSsActive && !!updateNotif;
-  const isSocialActive = !expanded && !isSsActive && !isUpdateActive && !!socialNotif;
+  const gamingActive = !!tick?.gaming_active && !!config.gaming?.enabled;
+  const gamingAllowMedia = !gamingActive || (config.gaming?.show_media_and_lyrics ?? true);
+  const gamingAllowNotifs = !gamingActive || (config.gaming?.show_notifications ?? true);
+  const isSsActive = !expanded && gamingAllowNotifs && !!screenshotNotif;
+  const isUpdateActive = !expanded && !gamingActive && !isSsActive && !!updateNotif;
+  const isSocialActive = !expanded && !isSsActive && !isUpdateActive && gamingAllowNotifs && !!socialNotif;
+  const effectiveHudActive = isHudActive && gamingAllowNotifs;
   const format24h = config.time_format === "24h";
   const statusPillsClockHidden =
     !statusPillsVisible ||
@@ -596,44 +818,56 @@ export const NotchWindow: React.FC = () => {
       : ["clock"]
     ).includes("clock");
   const isLyricsCandidate =
-    !expanded && !isSsActive && !isSocialActive && !isHudActive && !!activeLyricInfo;
+    !expanded && !isSsActive && !isSocialActive && !effectiveHudActive && gamingAllowMedia && !!activeLyricInfo;
   const isFocusCandidate =
-    !expanded && !isSsActive && !isSocialActive && !isHudActive && focusActive && !isPlaying && !isLyricsCandidate;
+    !expanded && !gamingActive && !isSsActive && !isSocialActive && !effectiveHudActive && focusActive && !isPlaying && !isLyricsCandidate;
   const isAlcoveCandidate =
-    !expanded && !isSsActive && !isSocialActive && !isHudActive && hasMedia && !isLyricsCandidate && !isFocusCandidate;
+    !expanded && !isSsActive && !isSocialActive && !effectiveHudActive && gamingAllowMedia && hasMedia && !isLyricsCandidate && !isFocusCandidate;
   const isClockIdle =
+    !gamingActive &&
     (config.notch.show_idle_clock ?? true) &&
     statusPillsClockHidden &&
     !expanded &&
     !isSsActive &&
     !isSocialActive &&
-    !isHudActive &&
+    !effectiveHudActive &&
     !isLyricsCandidate &&
     !isFocusCandidate &&
     !isAlcoveCandidate;
-  const shouldShowCompact =
-    isSsActive ||
-    isUpdateActive ||
-    isSocialActive ||
-    isHudActive ||
-    isPlaying ||
-    focusActive ||
-    recentActivity ||
-    cursorNear ||
-    isClockIdle ||
-    !autoHide;
-  const isIdleHidden = autoHide && !expanded && !shouldShowCompact;
+  const fullscreenActive = !!tick?.fullscreen_active;
+  const shouldShowCompact = gamingActive
+    ? isSsActive || isSocialActive || effectiveHudActive || isLyricsCandidate || isAlcoveCandidate
+    : fullscreenActive
+      ? isSsActive || isSocialActive || effectiveHudActive || isLyricsCandidate || cursorNear
+      : isSsActive ||
+        isUpdateActive ||
+        isSocialActive ||
+        effectiveHudActive ||
+        isPlaying ||
+        focusActive ||
+        recentActivity ||
+        cursorNear ||
+        isClockIdle ||
+        !autoHide;
+  const isIdleHidden = gamingActive
+    ? !shouldShowCompact
+    : fullscreenActive
+      ? !expanded && !shouldShowCompact
+      : autoHide && !expanded && !shouldShowCompact;
   const isLyricsCompact =
-    !expanded && !isSsActive && !isSocialActive && !isHudActive && shouldShowCompact && !!activeLyricInfo;
+    !expanded && !isSsActive && !isSocialActive && !effectiveHudActive && gamingAllowMedia && shouldShowCompact && !!activeLyricInfo;
   const isFocusCompact =
-    !expanded && !isSsActive && !isSocialActive && !isHudActive && focusActive && !isPlaying && !isLyricsCompact;
+    !expanded && !gamingActive && !isSsActive && !isSocialActive && !effectiveHudActive && focusActive && !isPlaying && !isLyricsCompact;
   const isAlcoveCompact =
-    !expanded && !isSsActive && !isSocialActive && !isHudActive && hasMedia && !isLyricsCompact && !isFocusCompact;
+    !expanded && !isSsActive && !isSocialActive && !effectiveHudActive && gamingAllowMedia && hasMedia && !isLyricsCompact && !isFocusCompact;
 
-  const lyricsHeight = Math.max(32, Math.round(lyricFontSize * 2.05 + 8));
+  const lyricsHeight = Math.max(36, Math.round(lyricFontSize * 2.15 + 10));
+  const measuredLyricPx = activeLyricInfo
+    ? Math.ceil(measureLyricTextWidth(activeLyricInfo.text, lyricFontSize))
+    : 0;
   const lyricsWidth = activeLyricInfo
-    ? Math.max(256, Math.min(452, Math.round(activeLyricInfo.text.length * (lyricFontSize * 0.68) + 66)))
-    : 256;
+    ? Math.max(132, Math.min(596, measuredLyricPx + 64))
+    : 160;
 
   // Dynamic expanded width ensures all tabs fit crisply at 12.2px matching Status Pills!
   const expW = Math.min(460, Math.max(Math.round(388 * expScale), visibleTabs.length * 86 + 32));
@@ -649,11 +883,11 @@ export const NotchWindow: React.FC = () => {
       : { w: 382, h: 56, r: 999, op: 1, ty: 0, sc: 1, mode: "whatsapp" }
     : isEnergySaverHud
     ? { w: 384, h: 66, r: 999, op: 1, ty: 0, sc: 1, mode: "energy-saver" }
-    : isWideHud
+    : isWideHud && effectiveHudActive
     ? { w: 296, h: 38, r: 999, op: 1, ty: 0, sc: 1, mode: "hud" }
-    : isHudActive
+    : effectiveHudActive
       ? { w: 272, h: 34, r: 999, op: 1, ty: 0, sc: 1, mode: "hud" }
-      : expanded
+      : expanded && !gamingActive
         ? { w: expW, h: expH, r: 28, op: 1, ty: 0, sc: 1, mode: "expanded" }
         : isIdleHidden
           ? { w: 96, h: 10, r: 999, op: 0, ty: -10, sc: 0.75, mode: "compact" }
@@ -667,7 +901,7 @@ export const NotchWindow: React.FC = () => {
                   ? { w: format24h ? 104 : 126, h: 32, r: 999, op: 1, ty: 0, sc: 1, mode: "clock-pill" }
                   : { w: 120, h: 26, r: 999, op: 1, ty: 0, sc: 1, mode: "peek" };
 
-  // Measure real rendered lyric pixel overflow so long lines never clip on the right!
+  // Measure real rendered lyric pixel overflow (including enlarged 16-18px font sizes!)
   useLayoutEffect(() => {
     if (!isLyricsCompact || !activeLyricInfo) {
       setLyricOverflowPx(0);
@@ -679,8 +913,16 @@ export const NotchWindow: React.FC = () => {
       setLyricOverflowPx(0);
       return;
     }
-    setLyricOverflowPx(Math.max(0, tx.scrollWidth - vp.clientWidth));
-  }, [isLyricsCompact, activeLyricInfo?.idx, activeLyricInfo?.text, lyricsWidth]);
+    const measure = () => {
+      const rawOver = Math.ceil(tx.scrollWidth - vp.clientWidth);
+      setLyricOverflowPx(rawOver > 2 ? rawOver + 10 : 0);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(vp);
+    ro.observe(tx);
+    return () => ro.disconnect();
+  }, [isLyricsCompact, activeLyricInfo?.idx, activeLyricInfo?.text, lyricsWidth, lyricFontSize]);
 
   useEffect(() => {
     api
@@ -694,15 +936,16 @@ export const NotchWindow: React.FC = () => {
   }, [expanded, isSocialActive, isHudActive, isClockIdle, shouldShowCompact, hasMedia, focusActive, shellState.mode, shellState.w, topOffset, autoHide]);
 
   const openExpanded = () => {
-    if (isSsActive || isUpdateActive || isSocialActive) return;
+    if (gamingActive || isSsActive || isUpdateActive || isSocialActive) return;
     if (leaveTimer.current) { window.clearTimeout(leaveTimer.current); leaveTimer.current = null; }
+    setCursorNear(true);
     if (!expanded) setExpanded(true);
   };
 
   const collapseSoon = () => {
     if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
     leaveTimer.current = window.setTimeout(() => {
-      if (addingApt) return;
+      if (addingApt || noteFocused) return;
       setExpanded(false);
       if (!isPlaying && !focusActive && autoHide) setRecentActivity(false);
     }, 280);
@@ -812,7 +1055,7 @@ export const NotchWindow: React.FC = () => {
   const screenW = ctx?.screen_w ?? 1536;
   const screenH = ctx?.screen_h ?? 864;
   const shellOffsetX = Math.round(((ctx?.win_w ?? 440) - shellState.w) / 2);
-  const shellOffsetY = isIdleHidden ? 0 : topOffset;
+  const shellOffsetY = !expanded && isIdleHidden ? 0 : topOffset;
   const winX = ctx?.win_x ?? 0;
   const winY = ctx?.win_y ?? 0;
   const lgTextShadow = useLensGlass ? "0 1px 6px rgba(0, 0, 0, 0.52)" : undefined;
@@ -840,11 +1083,12 @@ export const NotchWindow: React.FC = () => {
         onMouseLeave={!isSocialActive && !isSsActive && !isUpdateActive ? collapseSoon : undefined}
         onClick={!expanded && !isSocialActive && !isSsActive && !isUpdateActive ? openExpanded : undefined}
         style={{
-          marginTop: isIdleHidden ? 0 : topOffset,
+          marginTop: !expanded && isIdleHidden ? 0 : Math.max(6, topOffset),
           width: shellState.w,
           height: shellState.h,
           borderRadius: shellState.r,
           opacity: shellState.op,
+          pointerEvents: !expanded && isIdleHidden ? "none" : "auto",
           transform: `translateY(${shellState.ty}px) scale(${shellState.sc})`,
           background: useLensGlass ? "rgba(8, 12, 20, 0.28)" : "#000000",
           border: useLensGlass
@@ -930,83 +1174,123 @@ export const NotchWindow: React.FC = () => {
             gap: expanded ? 7 : 7,
           }}
         >
-          {/* --- WHATSAPP MESSAGE BANNER (matches Craig Federighi reference) --- */}
-          {isSocialActive && socialNotif && socialNotif.kind === "whatsapp" && (
-            <div
-              onClick={(e) => {
-                e.stopPropagation();
-                api.focusNotificationApp("whatsapp").catch(() => {});
-                setSocialNotif(null);
-              }}
-              style={{
-                width: "100%",
-                height: "100%",
-                display: "flex",
-                alignItems: "center",
-                gap: 11,
-                padding: "0 4px",
-                cursor: "pointer",
-              }}
-            >
-              <div style={{ position: "relative", width: 38, height: 38, flexShrink: 0 }}>
-                {socialNotif.avatar_data_url ? (
-                  <img
-                    src={socialNotif.avatar_data_url}
-                    alt=""
-                    style={{ width: 38, height: 38, borderRadius: 999, objectFit: "cover", display: "block" }}
-                  />
-                ) : (
-                  <div
+          {/* --- WHATSAPP / DISCORD / TELEGRAM / LINE MESSAGE BANNER --- */}
+          {isSocialActive &&
+            socialNotif &&
+            (socialNotif.kind === "whatsapp" || socialNotif.kind === "message") &&
+            (() => {
+              const meta = socialAppMeta(socialNotif.app);
+              return (
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    api.focusNotificationApp(socialNotif.app).catch(() => {});
+                    setSocialNotif(null);
+                  }}
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 11,
+                    padding: "0 4px",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ position: "relative", width: 38, height: 38, flexShrink: 0 }}>
+                    {socialNotif.avatar_data_url ? (
+                      <img
+                        src={socialNotif.avatar_data_url}
+                        alt=""
+                        style={{ width: 38, height: 38, borderRadius: 999, objectFit: "cover", display: "block" }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 999,
+                          background: meta.grad,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: 15,
+                          fontWeight: 700,
+                          color: "#FFFFFF",
+                        }}
+                      >
+                        {(socialNotif.sender || meta.label).charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    {/* Per-app mini badge bottom-right */}
+                    <div
+                      style={{
+                        position: "absolute",
+                        right: -2,
+                        bottom: -2,
+                        width: 16,
+                        height: 16,
+                        borderRadius: 999,
+                        background: meta.bg,
+                        border: "2px solid #000000",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {socialNotif.app === "telegram" ? (
+                        <svg width="8.5" height="8.5" viewBox="0 0 24 24" fill="#FFFFFF">
+                          <path d="M21 4 3 11l6.5 2.2L19 7l-7.2 7.8V20l3.2-3.4L19 19l2-15Z" />
+                        </svg>
+                      ) : socialNotif.app === "discord" ? (
+                        <svg width="9" height="9" viewBox="0 0 24 24" fill="#FFFFFF">
+                          <path d="M19.5 6.2A15.8 15.8 0 0 0 15.6 5l-.2.4a14 14 0 0 1 3.4 1.3 13 13 0 0 0-13.6 0A14 14 0 0 1 8.6 5.4L8.4 5a15.8 15.8 0 0 0-3.9 1.2C2 9.9 1.3 13.5 1.7 17a15.8 15.8 0 0 0 4.8 2.4l.9-1.5a10 10 0 0 1-1.5-.7l.3-.3a11.3 11.3 0 0 0 11.6 0l.3.3a10 10 0 0 1-1.5.7l.9 1.5a15.8 15.8 0 0 0 4.8-2.4c.5-4.1-.8-7.7-2.8-10.8ZM8.7 14.8c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2Zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2Z" />
+                        </svg>
+                      ) : (
+                        <svg width="9" height="9" viewBox="0 0 24 24" fill="#FFFFFF">
+                          <path d="M12 3C6.8 3 2.5 6.8 2.5 11.4c0 1.8.6 3.5 1.8 4.9L3 21l5-1.3c1.2.5 2.6.8 4 .8 5.2 0 9.5-3.8 9.5-8.4S17.2 3 12 3Z" />
+                        </svg>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
+                    <span style={{ fontSize: 11, fontWeight: 650, color: meta.accent, lineHeight: 1.15 }}>
+                      {meta.label} · {socialNotif.subtitle || "now"}
+                    </span>
+                    <div style={{ fontSize: 12.8, lineHeight: 1.25, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>
+                      <span style={{ fontWeight: 700, color: "#FFFFFF" }}>{socialNotif.sender}</span>
+                      {socialNotif.body ? (
+                        <span style={{ fontWeight: 450, color: "rgba(255,255,255,0.78)" }}> {socialNotif.body}</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (socialTimer.current) window.clearTimeout(socialTimer.current);
+                      setSocialNotif(null);
+                      activeImportantRef.current = "none";
+                      advanceQueueRef.current();
+                    }}
+                    title="Dismiss"
                     style={{
-                      width: 38,
-                      height: 38,
-                      borderRadius: 999,
-                      background: "linear-gradient(135deg, #25D366 0%, #128C7E 100%)",
+                      width: 22,
+                      height: 22,
+                      borderRadius: 99,
+                      background: "rgba(255,255,255,0.14)",
+                      color: "rgba(255,255,255,0.88)",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      fontSize: 15,
-                      fontWeight: 700,
-                      color: "#FFFFFF",
+                      flexShrink: 0,
+                      cursor: "pointer",
                     }}
                   >
-                    {(socialNotif.sender || "W").charAt(0).toUpperCase()}
-                  </div>
-                )}
-                {/* Crisp WhatsApp mini badge bottom-right */}
-                <div
-                  style={{
-                    position: "absolute",
-                    right: -2,
-                    bottom: -2,
-                    width: 16,
-                    height: 16,
-                    borderRadius: 999,
-                    background: "#25D366",
-                    border: "2px solid #000000",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <svg width="9" height="9" viewBox="0 0 24 24" fill="#FFFFFF">
-                    <path d="M12 3C6.8 3 2.5 6.8 2.5 11.4c0 1.8.6 3.5 1.8 4.9L3 21l5-1.3c1.2.5 2.6.8 4 .8 5.2 0 9.5-3.8 9.5-8.4S17.2 3 12 3Z" />
-                  </svg>
+                    <X size={11} />
+                  </button>
                 </div>
-              </div>
-              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
-                <span style={{ fontSize: 11, fontWeight: 650, color: "#34C759", lineHeight: 1.15 }}>
-                  {socialNotif.subtitle || "now"}
-                </span>
-                <div style={{ fontSize: 12.8, lineHeight: 1.25, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>
-                  <span style={{ fontWeight: 700, color: "#FFFFFF" }}>{socialNotif.sender}</span>
-                  {socialNotif.body ? (
-                    <span style={{ fontWeight: 450, color: "rgba(255,255,255,0.78)" }}> {socialNotif.body}</span>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-          )}
+              );
+            })()}
 
           {/* --- INCOMING CALL BANNER (matches Salman ismail reference) --- */}
           {isSocialActive && socialNotif && socialNotif.kind === "call" && (
@@ -1311,6 +1595,31 @@ export const NotchWindow: React.FC = () => {
                       <path d="M34.2 6.8v6.4a2 2 0 0 0 1.8-2V8.8a2 2 0 0 0-1.8-2Z" fill={iconFg} />
                     </svg>
                   </div>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (hudTimer.current) window.clearTimeout(hudTimer.current);
+                      setHud(null);
+                      activeImportantRef.current = "none";
+                      advanceQueueRef.current();
+                    }}
+                    title="Dismiss"
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: 99,
+                      background: "rgba(255,255,255,0.14)",
+                      color: "#FFFFFF",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                      marginLeft: 4,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
                 </div>
               );
             }
@@ -1491,6 +1800,7 @@ export const NotchWindow: React.FC = () => {
                     style={{
                       display: "inline-block",
                       whiteSpace: "nowrap",
+                      paddingRight: hasOverflow ? 12 : 2,
                       fontSize: lyricFontSize,
                       fontWeight: 600,
                       letterSpacing: "-0.005em",
@@ -1510,7 +1820,7 @@ export const NotchWindow: React.FC = () => {
             );
           })()}
 
-          {!isSsActive && !isUpdateActive && !isSocialActive && !isHudActive && !expanded && !isFocusCompact && !isAlcoveCompact && !isLyricsCompact && isClockIdle && (
+          {!isSsActive && !isUpdateActive && !isSocialActive && !effectiveHudActive && !expanded && !isFocusCompact && !isAlcoveCompact && !isLyricsCompact && isClockIdle && (
             <div
               style={{
                 width: "100%",
@@ -1528,18 +1838,6 @@ export const NotchWindow: React.FC = () => {
             >
               {formatIdleClock(clockNow, format24h)}
             </div>
-          )}
-
-          {!isSsActive && !isUpdateActive && !isSocialActive && !isHudActive && !expanded && !isFocusCompact && !isAlcoveCompact && !isLyricsCompact && !isClockIdle && !isIdleHidden && (
-            <div
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: 99,
-                background: "#1C1C20",
-                border: "1px solid rgba(255,255,255,0.08)",
-              }}
-            />
           )}
 
           {/* --- EXPANDED CUSTOMIZABLE TAB BAR WITH SLIDING PILL INDICATOR --- */}
@@ -1582,11 +1880,18 @@ export const NotchWindow: React.FC = () => {
                           ? tr(lang, "notch.focus")
                           : id === "quick-share"
                             ? tr(lang, "notch.quickShare")
-                            : tr(lang, "notch.calendar");
+                            : id === "notes"
+                              ? lang === "id"
+                                ? "Catatan"
+                                : "Notes"
+                              : tr(lang, "notch.calendar");
                   return (
                     <button
                       key={id}
-                      onClick={() => setTab(id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTab(id);
+                      }}
                       style={{
                         position: "relative",
                         zIndex: 1,
@@ -1746,6 +2051,70 @@ export const NotchWindow: React.FC = () => {
                       <CalendarDays size={17} />
                     </button>
                   </div>
+                  {/* Quick MV lyric sync offset nudge */}
+                  {showLyrics && hasMedia && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 6,
+                        marginTop: -2,
+                      }}
+                    >
+                      <button
+                        onClick={() => api.nudgeLyricsOffset(-0.5, trackKey).catch(() => {})}
+                        title={lang === "id" ? "Majukan lirik 0.5 detik" : "Shift lyrics -0.5s"}
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: 600,
+                          padding: "1.5px 7px",
+                          borderRadius: 999,
+                          background: "rgba(255,255,255,0.1)",
+                          color: "rgba(255,255,255,0.78)",
+                          cursor: "pointer",
+                        }}
+                      >
+                        −0.5s
+                      </button>
+                      <button
+                        onClick={() => api.resetLyricsOffset(trackKey).catch(() => {})}
+                        title={lang === "id" ? "Klik untuk reset sync lagu ini" : "Click to reset track sync"}
+                        style={{
+                          fontSize: 9.2,
+                          fontVariantNumeric: "tabular-nums",
+                          color: Math.abs(effectiveLyricOffset) > 0.05 ? "#67E8F9" : "rgba(255,255,255,0.52)",
+                          background: autoSyncEnabled ? "rgba(103,232,249,0.12)" : "transparent",
+                          padding: "1.5px 7px",
+                          borderRadius: 999,
+                          minWidth: 58,
+                          textAlign: "center",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {autoSyncEnabled ? "Auto " : "Sync "}
+                        {effectiveLyricOffset > 0
+                          ? `+${effectiveLyricOffset.toFixed(1)}`
+                          : effectiveLyricOffset.toFixed(1)}
+                        s
+                      </button>
+                      <button
+                        onClick={() => api.nudgeLyricsOffset(0.5, trackKey).catch(() => {})}
+                        title={lang === "id" ? "Mundurkan lirik 0.5 detik" : "Shift lyrics +0.5s"}
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: 600,
+                          padding: "1.5px 7px",
+                          borderRadius: 999,
+                          background: "rgba(255,255,255,0.1)",
+                          color: "rgba(255,255,255,0.78)",
+                          cursor: "pointer",
+                        }}
+                      >
+                        +0.5s
+                      </button>
+                    </div>
+                  )}
                 </div>
                 )}
 
@@ -2299,6 +2668,191 @@ export const NotchWindow: React.FC = () => {
                   </div>
                 </div>
                 )}
+
+                {/* PANE: STICKY NOTES */}
+                {visibleTabs.includes("notes") && (() => {
+                  const pal = STICKY_COLORS[noteColor] || STICKY_COLORS.yellow;
+                  return (
+                    <div
+                      style={{
+                        width: `${panePct}%`,
+                        flexShrink: 0,
+                        height: "100%",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                        minHeight: 0,
+                        padding: "2px 1px 0",
+                      }}
+                    >
+                      {/* Header strip: switcher pills + color dots + new/delete */}
+                      <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 3, flex: 1, minWidth: 0, overflowX: "auto" }}>
+                          {stickyNotes.slice(0, 5).map((n, idx) => {
+                            const np = STICKY_COLORS[n.color] || STICKY_COLORS.yellow;
+                            const isAct = n.id === activeNoteId;
+                            return (
+                              <button
+                                key={n.id}
+                                onClick={() => {
+                                  setActiveNoteId(n.id);
+                                  setNoteText(n.text);
+                                  setNoteColor(n.color || "yellow");
+                                }}
+                                style={{
+                                  fontSize: 9.5,
+                                  fontWeight: 700,
+                                  padding: "2px 7px",
+                                  borderRadius: 999,
+                                  background: isAct ? np.bg : "rgba(255,255,255,0.08)",
+                                  border: `1px solid ${isAct ? np.border : "rgba(255,255,255,0.12)"}`,
+                                  color: isAct ? np.text : "rgba(255,255,255,0.68)",
+                                  whiteSpace: "nowrap",
+                                  maxWidth: 74,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                {n.text.trim().slice(0, 10) || `#${idx + 1}`}
+                              </button>
+                            );
+                          })}
+                          <button
+                            onClick={() => {
+                              setActiveNoteId(null);
+                              setNoteText("");
+                              setNoteColor("yellow");
+                              api
+                                .saveStickyNote(null, "", "yellow")
+                                .then((list) => {
+                                  if (list.length > 0) setActiveNoteId(list[0].id);
+                                })
+                                .catch(() => {});
+                            }}
+                            title={lang === "id" ? "Catatan Baru" : "New Note"}
+                            style={{
+                              width: 20,
+                              height: 20,
+                              borderRadius: 999,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              background: "rgba(255,255,255,0.12)",
+                              color: "#FFFFFF",
+                              flexShrink: 0,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <Plus size={11} />
+                          </button>
+                        </div>
+
+                        {/* 5 pastel color dots */}
+                        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                          {Object.entries(STICKY_COLORS).map(([key, c]) => (
+                            <button
+                              key={key}
+                              onClick={() => {
+                                setNoteColor(key);
+                                scheduleSaveNote(activeNoteId, noteText, key);
+                              }}
+                              title={key}
+                              style={{
+                                width: 10,
+                                height: 10,
+                                borderRadius: 999,
+                                background: c.dot,
+                                border: noteColor === key ? "1.5px solid #FFFFFF" : "1px solid transparent",
+                                cursor: "pointer",
+                              }}
+                            />
+                          ))}
+                        </div>
+
+                        {activeNoteId && (
+                          <button
+                            onClick={() => {
+                              const delId = activeNoteId;
+                              setActiveNoteId(null);
+                              api.deleteStickyNote(delId).catch(() => {});
+                            }}
+                            title={lang === "id" ? "Hapus catatan" : "Delete note"}
+                            style={{
+                              width: 20,
+                              height: 20,
+                              borderRadius: 999,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              background: "rgba(255,69,58,0.18)",
+                              color: "#FF857E",
+                              flexShrink: 0,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <Trash2 size={10} />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Tinted sticky textarea with auto-save & focus-lock */}
+                      <div
+                        style={{
+                          flex: 1,
+                          minHeight: 0,
+                          borderRadius: 12,
+                          background: pal.bg,
+                          border: `1px solid ${pal.border}`,
+                          padding: "7px 9px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 3,
+                        }}
+                      >
+                        <textarea
+                          value={noteText}
+                          onFocus={() => setNoteFocused(true)}
+                          onBlur={() => {
+                            setNoteFocused(false);
+                            if (activeNoteId || noteText.trim().length > 0) {
+                              api.saveStickyNote(activeNoteId, noteText, noteColor).catch(() => {});
+                            }
+                          }}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setNoteText(v);
+                            scheduleSaveNote(activeNoteId, v, noteColor);
+                          }}
+                          placeholder={
+                            lang === "id"
+                              ? "Tulis catatan cepat (tersimpan otomatis)..."
+                              : "Write a sticky note (auto-saves)..."
+                          }
+                          style={{
+                            flex: 1,
+                            width: "100%",
+                            resize: "none",
+                            background: "transparent",
+                            border: "none",
+                            outline: "none",
+                            color: pal.text,
+                            fontSize: 11.5,
+                            lineHeight: 1.4,
+                            fontFamily: "inherit",
+                          }}
+                        />
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", opacity: 0.62, fontSize: 9 }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            <StickyNote size={9} />
+                            {lang === "id" ? "Sticky Note" : "Sticky Note"}
+                          </span>
+                          <span>{lang === "id" ? "Auto-save" : "Auto-save"}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           )}

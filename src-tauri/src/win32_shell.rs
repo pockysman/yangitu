@@ -2,6 +2,301 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
+static TASKBAR_EXITING: AtomicBool = AtomicBool::new(false);
+static SAVED_WORK_AREA: std::sync::Mutex<Option<(i32, i32, i32, i32)>> =
+    std::sync::Mutex::new(None);
+static SAVED_TASKBAR_STATE: std::sync::Mutex<Option<isize>> =
+    std::sync::Mutex::new(None);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MonitorMetrics {
+    pub physical_w: u32,
+    pub physical_h: u32,
+    pub logical_w: f64,
+    pub logical_h: f64,
+    pub scale_factor: f64,
+    pub auto_ui_scale: f64,
+    pub tier: String,
+}
+
+impl Default for MonitorMetrics {
+    fn default() -> Self {
+        Self {
+            physical_w: 1920,
+            physical_h: 1080,
+            logical_w: 1536.0,
+            logical_h: 864.0,
+            scale_factor: 1.25,
+            auto_ui_scale: 1.0,
+            tier: "Standard".to_string(),
+        }
+    }
+}
+
+pub fn compute_auto_ui_scale(logical_w: f64, logical_h: f64) -> f64 {
+    let base_diag = (1536.0_f64 * 1536.0 + 864.0 * 864.0).sqrt();
+    let diag = (logical_w.max(640.0) * logical_w.max(640.0)
+        + logical_h.max(480.0) * logical_h.max(480.0))
+    .sqrt();
+    let ratio = diag / base_diag;
+    // Gentle damped curve so 1080p stays 1.0x, 1440p ~1.12-1.18x, 4K ~1.25-1.32x
+    let raw = if ratio >= 1.0 {
+        1.0 + (ratio - 1.0) * 0.42
+    } else {
+        1.0 + (ratio - 1.0) * 0.38
+    };
+    (raw * 100.0).round() / 100.0
+}
+
+pub fn classify_monitor_tier(physical_w: u32, physical_h: u32) -> &'static str {
+    let max_dim = physical_w.max(physical_h);
+    if max_dim >= 3600 {
+        "4K UHD"
+    } else if max_dim >= 3000 {
+        "Ultrawide / QHD+"
+    } else if max_dim >= 2400 {
+        "QHD / 1440p"
+    } else if max_dim >= 1800 {
+        "Full HD"
+    } else {
+        "Compact"
+    }
+}
+
+pub fn build_monitor_metrics(
+    physical_w: u32,
+    physical_h: u32,
+    scale_factor: f64,
+) -> MonitorMetrics {
+    let sf = scale_factor.max(0.5);
+    let logical_w = physical_w as f64 / sf;
+    let logical_h = physical_h as f64 / sf;
+    let auto_ui_scale = compute_auto_ui_scale(logical_w, logical_h).clamp(0.90, 1.32);
+    MonitorMetrics {
+        physical_w,
+        physical_h,
+        logical_w,
+        logical_h,
+        scale_factor: sf,
+        auto_ui_scale,
+        tier: classify_monitor_tier(physical_w, physical_h).to_string(),
+    }
+}
+
+#[cfg(windows)]
+pub fn expand_work_area_to_fullscreen() {
+    use std::ffi::c_void;
+    use windows::core::w;
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::UI::Shell::{
+        SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetSystemMetrics, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN,
+        SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA,
+    };
+
+    unsafe {
+        // 1. Tell Windows 11 Explorer's taskbar AppBar to enter auto-hide state so
+        //    Windows releases the reserved bottom strip for ALL maximized apps!
+        if let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            if !tb.is_invalid() {
+                let mut abd = APPBARDATA {
+                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                    hWnd: tb,
+                    ..Default::default()
+                };
+                let cur_state = SHAppBarMessage(ABM_GETSTATE, &mut abd) as isize;
+                if let Ok(mut saved) = SAVED_TASKBAR_STATE.lock() {
+                    if saved.is_none() {
+                        *saved = Some(cur_state);
+                    }
+                }
+                if (cur_state & ABS_AUTOHIDE as isize) == 0 {
+                    abd.lParam = LPARAM(cur_state | ABS_AUTOHIDE as isize);
+                    let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                }
+            }
+        }
+
+        // 2. Also ensure system work area matches full monitor bounds
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        let mut cur = RECT::default();
+        if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut cur as *mut _ as *mut c_void),
+            Default::default(),
+        )
+        .is_ok()
+        {
+            if let Ok(mut saved) = SAVED_WORK_AREA.lock() {
+                if saved.is_none() && (cur.bottom < sh || cur.top > 0 || cur.left > 0 || cur.right < sw) {
+                    *saved = Some((cur.left, cur.top, cur.right, cur.bottom));
+                }
+            }
+            if cur.left == 0 && cur.top == 0 && cur.right == sw && cur.bottom == sh {
+                return;
+            }
+        }
+        let mut full = RECT {
+            left: 0,
+            top: 0,
+            right: sw,
+            bottom: sh,
+        };
+        let _ = SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some(&mut full as *mut _ as *mut c_void),
+            SPIF_SENDCHANGE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn expand_work_area_to_fullscreen() {}
+
+#[cfg(windows)]
+pub fn restore_work_area() {
+    use std::ffi::c_void;
+    use windows::core::w;
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_SETSTATE, APPBARDATA};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetSystemMetrics, GetWindowRect, SystemParametersInfoW, SM_CXSCREEN,
+        SM_CYSCREEN, SPIF_SENDCHANGE, SPI_SETWORKAREA,
+    };
+
+    unsafe {
+        // 1. Restore Windows 11 taskbar AppBar state first (default 0 = always-on-top)
+        let orig_state = SAVED_TASKBAR_STATE
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .unwrap_or(0);
+        if let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            if !tb.is_invalid() {
+                let mut abd = APPBARDATA {
+                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                    hWnd: tb,
+                    lParam: LPARAM(orig_state),
+                    ..Default::default()
+                };
+                let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+            }
+        }
+
+        // 2. Restore system work area rectangle
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        let saved = SAVED_WORK_AREA
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        let mut target = if let Some((l, t, r, b)) = saved {
+            RECT {
+                left: l,
+                top: t,
+                right: r,
+                bottom: b,
+            }
+        } else {
+            let mut tb_h = 48;
+            if let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), None) {
+                if !tb.is_invalid() {
+                    let mut tr = RECT::default();
+                    if GetWindowRect(tb, &mut tr).is_ok() {
+                        let h = tr.bottom - tr.top;
+                        if (24..=120).contains(&h) {
+                            tb_h = h;
+                        }
+                    }
+                }
+            }
+            RECT {
+                left: 0,
+                top: 0,
+                right: sw,
+                bottom: (sh - tb_h).max(200),
+            }
+        };
+        let _ = SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some(&mut target as *mut _ as *mut c_void),
+            SPIF_SENDCHANGE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restore_work_area() {}
+
+#[cfg(windows)]
+pub fn get_windows_taskbar_autohide() -> bool {
+    use windows::core::w;
+    use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    unsafe {
+        if let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            if !tb.is_invalid() {
+                let mut abd = APPBARDATA {
+                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                    hWnd: tb,
+                    ..Default::default()
+                };
+                let state = SHAppBarMessage(ABM_GETSTATE, &mut abd) as isize;
+                return (state & ABS_AUTOHIDE as isize) != 0;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+pub fn get_windows_taskbar_autohide() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn set_windows_taskbar_autohide(enabled: bool) {
+    use windows::core::w;
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::Shell::{
+        SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    unsafe {
+        if let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), None) {
+            if !tb.is_invalid() {
+                let mut abd = APPBARDATA {
+                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                    hWnd: tb,
+                    ..Default::default()
+                };
+                let cur = SHAppBarMessage(ABM_GETSTATE, &mut abd) as isize;
+                let next = if enabled {
+                    cur | ABS_AUTOHIDE as isize
+                } else {
+                    cur & !(ABS_AUTOHIDE as isize)
+                };
+                abd.lParam = LPARAM(next);
+                let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_windows_taskbar_autohide(_enabled: bool) {}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RecycleBinInfo {
@@ -475,6 +770,132 @@ pub fn restore_focus_dnd() {
     }
 }
 
+pub fn is_supported_messaging_aumid(name: &str) -> bool {
+    messaging_app_kind_from_aumid(name).is_some()
+}
+
+pub fn messaging_app_kind_from_aumid(name: &str) -> Option<&'static str> {
+    let low = name.to_lowercase();
+    if low.contains("whatsapp") {
+        return Some("whatsapp");
+    }
+    if low.contains("discord") {
+        return Some("discord");
+    }
+    if low.contains("telegram") {
+        return Some("telegram");
+    }
+    if low.contains("naver.line")
+        || low.contains("linecorp")
+        || low.contains("jp.naver")
+        || low.starts_with("line.")
+        || low.ends_with(".line")
+        || low == "line"
+        || low.contains("\\line\\")
+        || low.contains("line.exe")
+    {
+        return Some("line");
+    }
+    None
+}
+
+#[cfg(windows)]
+pub fn apply_messaging_banner_suppression(
+    notifs: &crate::config::NotificationsConfig,
+    island_enabled: bool,
+) {
+    use windows::core::{w, PCWSTR, PWSTR};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_READ, KEY_WRITE, REG_DWORD,
+    };
+
+    unsafe {
+        let mut root = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings"),
+            0,
+            KEY_READ,
+            &mut root,
+        )
+        .is_err()
+        {
+            return;
+        }
+
+        let mut subkeys: Vec<(String, &'static str)> = Vec::new();
+        let mut idx = 0u32;
+        loop {
+            let mut name_buf = [0u16; 260];
+            let mut name_len = name_buf.len() as u32;
+            let res = RegEnumKeyExW(
+                root,
+                idx,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                PWSTR::null(),
+                None,
+                None,
+            );
+            if res.is_err() {
+                break;
+            }
+            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if let Some(kind) = messaging_app_kind_from_aumid(&name) {
+                subkeys.push((name, kind));
+            }
+            idx += 1;
+        }
+        let _ = RegCloseKey(root);
+
+        for (sk, kind) in subkeys {
+            let suppress = island_enabled
+                && match kind {
+                    "whatsapp" => notifs.whatsapp.enabled && notifs.whatsapp.suppress_native_banner,
+                    "discord" => notifs.discord.enabled && notifs.discord.suppress_native_banner,
+                    "telegram" => notifs.telegram.enabled && notifs.telegram.suppress_native_banner,
+                    "line" => notifs.line.enabled && notifs.line.suppress_native_banner,
+                    _ => false,
+                };
+            let full = format!(
+                r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{sk}"
+            );
+            let wide: Vec<u16> = full.encode_utf16().chain(Some(0)).collect();
+            let mut hk = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide.as_ptr()),
+                0,
+                KEY_WRITE,
+                &mut hk,
+            )
+            .is_ok()
+            {
+                if suppress {
+                    let one = 1u32.to_le_bytes();
+                    let zero = 0u32.to_le_bytes();
+                    let _ = RegSetValueExW(hk, w!("Enabled"), 0, REG_DWORD, Some(&one));
+                    let _ = RegSetValueExW(hk, w!("ShowInActionCenter"), 0, REG_DWORD, Some(&one));
+                    let _ = RegSetValueExW(hk, w!("ShowBanner"), 0, REG_DWORD, Some(&zero));
+                } else {
+                    let one = 1u32.to_le_bytes();
+                    let _ = RegSetValueExW(hk, w!("ShowBanner"), 0, REG_DWORD, Some(&one));
+                }
+                let _ = RegCloseKey(hk);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_messaging_banner_suppression(
+    _notifs: &crate::config::NotificationsConfig,
+    _island_enabled: bool,
+) {
+}
+
 #[cfg(windows)]
 pub fn set_whatsapp_banner_suppressed(suppress: bool) {
     use windows::core::{w, PCWSTR, PWSTR};
@@ -516,7 +937,7 @@ pub fn set_whatsapp_banner_suppressed(suppress: bool) {
                 break;
             }
             let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-            if name.to_lowercase().contains("whatsapp") {
+            if is_supported_messaging_aumid(&name) {
                 subkeys.push(name);
             }
             idx += 1;
@@ -1517,6 +1938,9 @@ unsafe fn restore_single_taskbar_hwnd(hwnd: windows::Win32::Foundation::HWND) {
 
 #[cfg(windows)]
 pub fn set_taskbar_hidden(hidden: bool) -> bool {
+    if hidden && TASKBAR_EXITING.load(Ordering::SeqCst) {
+        return false;
+    }
     use windows::core::w;
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, FindWindowW, GetClassNameW};
@@ -1550,6 +1974,11 @@ pub fn set_taskbar_hidden(hidden: bool) -> bool {
         }
         let _ = EnumWindows(Some(enum_secondary), LPARAM(if hidden { 1 } else { 0 }));
     }
+    if hidden {
+        expand_work_area_to_fullscreen();
+    } else {
+        restore_work_area();
+    }
     hidden
 }
 
@@ -1561,7 +1990,7 @@ pub fn enforce_taskbar_hidden_if_needed(should_hide: bool) {
         EnumWindows, FindWindowW, GetClassNameW, IsWindowVisible,
     };
 
-    if !should_hide {
+    if !should_hide || TASKBAR_EXITING.load(Ordering::SeqCst) {
         return;
     }
     TASKBAR_HIDDEN.store(true, Ordering::SeqCst);
@@ -1586,6 +2015,7 @@ pub fn enforce_taskbar_hidden_if_needed(should_hide: bool) {
         }
         let _ = EnumWindows(Some(enum_sec_hide), LPARAM(0));
     }
+    expand_work_area_to_fullscreen();
 }
 
 #[cfg(not(windows))]
@@ -1598,12 +2028,22 @@ pub fn set_taskbar_hidden(hidden: bool) -> bool {
 }
 
 pub fn restore_taskbar_emergency() {
+    if let Ok(mut g) = SAVED_TASKBAR_STATE.lock() {
+        *g = None;
+    }
+    set_windows_taskbar_autohide(false);
     let _ = set_taskbar_hidden(false);
+    restore_work_area();
     restore_native_osd_windows();
     restore_focus_dnd();
     set_whatsapp_banner_suppressed(false);
     set_screenshot_banner_suppressed(false);
     set_power_banner_suppressed(false);
+}
+
+pub fn restore_taskbar_on_quit() {
+    TASKBAR_EXITING.store(true, Ordering::SeqCst);
+    restore_taskbar_emergency();
 }
 
 #[cfg(windows)]
@@ -1786,15 +2226,18 @@ unsafe fn resolve_effective_foreground_hwnd() -> Option<windows::Win32::Foundati
         return Some(fg);
     }
 
-    // Foreground is a Yangitu window: keep Dock/Status Pills visible for intentional overlays
+    // Foreground is a Yangitu window: handle Settings smartly so maximized/fullscreen apps underneath
+    // still hide Dock & Status Pills when Settings is open as a floating window!
     let mut tbuf = [0u16; 96];
     let tlen = GetWindowTextW(fg, &mut tbuf);
     if tlen > 0 {
         let title = String::from_utf16_lossy(&tbuf[..tlen as usize]);
-        if matches!(
-            title.as_str(),
-            "Yangitu Settings" | "Yangitu Spotlight" | "Yangitu System Tray"
-        ) {
+        if title == "Yangitu Settings" {
+            if windows::Win32::UI::WindowsAndMessaging::IsZoomed(fg).as_bool() {
+                return Some(fg);
+            }
+            // Fall through to Z-order scan of the real app directly underneath
+        } else if matches!(title.as_str(), "Yangitu Spotlight" | "Yangitu System Tray") {
             return None;
         }
     }
@@ -1968,7 +2411,7 @@ pub fn is_foreground_yangitu() -> bool {
 }
 
 #[cfg(windows)]
-pub fn is_foreground_covering_top_right() -> bool {
+pub fn is_foreground_covering_edge(position: &str) -> bool {
     use std::ffi::c_void;
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -2044,12 +2487,47 @@ pub fn is_foreground_covering_top_right() -> bool {
         let maximized = IsZoomed(fg).as_bool();
         let covers_screen =
             rect.left <= 2 && rect.top <= 2 && rect.right >= sw - 2 && rect.bottom >= sh - 2;
-        let covers_top_right = rect.right >= sw - 24 && rect.top <= 24;
-        maximized || covers_screen || covers_top_right
+        let covers_corner = match position {
+            "top-left" => rect.left <= 24 && rect.top <= 24,
+            "bottom-left" => rect.left <= 24 && rect.bottom >= sh - 24,
+            "bottom-right" => rect.right >= sw - 24 && rect.bottom >= sh - 24,
+            _ => rect.right >= sw - 24 && rect.top <= 24,
+        };
+        maximized || covers_screen || covers_corner
     }
+}
+
+#[cfg(not(windows))]
+pub fn is_foreground_covering_edge(_position: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn is_foreground_covering_top_right() -> bool {
+    is_foreground_covering_edge("top-right")
 }
 
 #[cfg(not(windows))]
 pub fn is_foreground_covering_top_right() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_auto_ui_scale_for_monitors() {
+        let fhd_125 = build_monitor_metrics(1920, 1080, 1.25);
+        assert_eq!(fhd_125.tier, "Full HD");
+        assert!((fhd_125.auto_ui_scale - 1.0).abs() < 0.02);
+
+        let qhd = build_monitor_metrics(2560, 1440, 1.0);
+        assert_eq!(qhd.tier, "QHD / 1440p");
+        assert!(qhd.auto_ui_scale > 1.15 && qhd.auto_ui_scale <= 1.32);
+
+        let uhd = build_monitor_metrics(3840, 2160, 1.5);
+        assert_eq!(uhd.tier, "4K UHD");
+        assert!(uhd.auto_ui_scale > 1.12 && uhd.auto_ui_scale <= 1.32);
+    }
 }

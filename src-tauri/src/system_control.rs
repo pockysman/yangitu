@@ -40,11 +40,249 @@ pub struct SystemTelemetry {
     pub mem_used_gb: f32,
     pub mem_total_gb: f32,
     pub mem_percent: f32,
+    pub gpu_percent: f32,
+    pub gpu_name: String,
     pub disk_used_gb: f32,
     pub disk_total_gb: f32,
     pub disk_percent: f32,
     pub battery: BatteryState,
     pub audio: AudioState,
+}
+
+#[cfg(windows)]
+fn read_gpu_name_registry() -> String {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+
+    let subkeys = [
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002b10318}\0000",
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002b10318}\0001",
+    ];
+    let mut fallback = String::new();
+    for sk in subkeys {
+        let wide_sk: Vec<u16> = sk.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(wide_sk.as_ptr()),
+                0,
+                KEY_READ,
+                &mut hkey,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            let mut buf = vec![0u8; 512];
+            let mut size = buf.len() as u32;
+            let ok = RegQueryValueExW(
+                hkey,
+                w!("DriverDesc"),
+                None,
+                None,
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok && size >= 2 {
+                let u16_slice = std::slice::from_raw_parts(
+                    buf.as_ptr() as *const u16,
+                    (size as usize) / 2,
+                );
+                let s = String::from_utf16_lossy(u16_slice)
+                    .trim_end_matches('\0')
+                    .trim()
+                    .to_string();
+                if !s.is_empty() {
+                    if !s.to_lowercase().contains("basic display") {
+                        return s;
+                    }
+                    if fallback.is_empty() {
+                        fallback = s;
+                    }
+                }
+            }
+        }
+    }
+    if fallback.is_empty() {
+        "GPU".to_string()
+    } else {
+        fallback
+    }
+}
+
+#[cfg(not(windows))]
+fn read_gpu_name_registry() -> String {
+    "GPU".to_string()
+}
+
+#[cfg(windows)]
+mod gpu_pdh {
+    use std::ffi::c_void;
+    use std::sync::{Mutex, OnceLock};
+    use windows::core::{s, w};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+    const PDH_MORE_DATA: i32 = 0x8000_07D2u32 as i32;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PdhFmtCounterValue {
+        c_status: u32,
+        _pad: u32,
+        double_value: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PdhFmtCounterValueItemW {
+        sz_name: *const u16,
+        fmt_value: PdhFmtCounterValue,
+    }
+
+    type FnOpenQueryW = unsafe extern "system" fn(*const u16, usize, *mut *mut c_void) -> i32;
+    type FnAddEnglishCounterW =
+        unsafe extern "system" fn(*mut c_void, *const u16, usize, *mut *mut c_void) -> i32;
+    type FnCollectQueryData = unsafe extern "system" fn(*mut c_void) -> i32;
+    type FnGetFormattedCounterArrayW = unsafe extern "system" fn(
+        *mut c_void,
+        u32,
+        *mut u32,
+        *mut u32,
+        *mut PdhFmtCounterValueItemW,
+    ) -> i32;
+
+    struct GpuSampler {
+        query: *mut c_void,
+        counter: *mut c_void,
+        collect: FnCollectQueryData,
+        get_array: FnGetFormattedCounterArrayW,
+        primed: bool,
+    }
+
+    unsafe impl Send for GpuSampler {}
+
+    fn sampler() -> &'static Mutex<Option<GpuSampler>> {
+        static SAMPLER: OnceLock<Mutex<Option<GpuSampler>>> = OnceLock::new();
+        SAMPLER.get_or_init(|| unsafe {
+            let Ok(hmod) = LoadLibraryW(w!("pdh.dll")) else {
+                return Mutex::new(None);
+            };
+            let (Some(p_open), Some(p_add), Some(p_collect), Some(p_arr)) = (
+                GetProcAddress(hmod, s!("PdhOpenQueryW")),
+                GetProcAddress(hmod, s!("PdhAddEnglishCounterW")),
+                GetProcAddress(hmod, s!("PdhCollectQueryData")),
+                GetProcAddress(hmod, s!("PdhGetFormattedCounterArrayW")),
+            ) else {
+                return Mutex::new(None);
+            };
+            let open_query: FnOpenQueryW = std::mem::transmute(p_open);
+            let add_counter: FnAddEnglishCounterW = std::mem::transmute(p_add);
+            let collect: FnCollectQueryData = std::mem::transmute(p_collect);
+            let get_array: FnGetFormattedCounterArrayW = std::mem::transmute(p_arr);
+
+            let mut query: *mut c_void = std::ptr::null_mut();
+            if open_query(std::ptr::null(), 0, &mut query) != 0 || query.is_null() {
+                return Mutex::new(None);
+            }
+            let path: Vec<u16> = r"\GPU Engine(*engtype_3D)\Utilization Percentage"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            let mut counter: *mut c_void = std::ptr::null_mut();
+            if add_counter(query, path.as_ptr(), 0, &mut counter) != 0 || counter.is_null() {
+                return Mutex::new(None);
+            }
+            let _ = collect(query);
+            Mutex::new(Some(GpuSampler {
+                query,
+                counter,
+                collect,
+                get_array,
+                primed: true,
+            }))
+        })
+    }
+
+    pub fn sample_gpu_percent() -> f32 {
+        let Ok(mut guard) = sampler().lock() else {
+            return 0.0;
+        };
+        let Some(ref mut s) = *guard else {
+            return 0.0;
+        };
+        unsafe {
+            if (s.collect)(s.query) != 0 {
+                return 0.0;
+            }
+            if !s.primed {
+                s.primed = true;
+                return 0.0;
+            }
+            let mut buf_size: u32 = 0;
+            let mut item_count: u32 = 0;
+            let status = (s.get_array)(
+                s.counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                std::ptr::null_mut(),
+            );
+            if status != PDH_MORE_DATA || buf_size == 0 || buf_size > 2 * 1024 * 1024 {
+                return 0.0;
+            }
+            let alloc_elems =
+                (buf_size as usize).div_ceil(std::mem::size_of::<PdhFmtCounterValueItemW>());
+            let mut buf: Vec<PdhFmtCounterValueItemW> = vec![
+                PdhFmtCounterValueItemW {
+                    sz_name: std::ptr::null(),
+                    fmt_value: PdhFmtCounterValue {
+                        c_status: 0,
+                        _pad: 0,
+                        double_value: 0.0,
+                    },
+                };
+                alloc_elems.max(1)
+            ];
+            let st2 = (s.get_array)(
+                s.counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                buf.as_mut_ptr(),
+            );
+            if st2 != 0 {
+                return 0.0;
+            }
+            let n = (item_count as usize).min(buf.len());
+            let mut sum = 0.0f64;
+            for item in &buf[..n] {
+                let v = item.fmt_value.double_value;
+                if item.fmt_value.c_status == 0 && v.is_finite() && v > 0.0 {
+                    sum += v;
+                }
+            }
+            (sum as f32).clamp(0.0, 100.0)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod gpu_pdh {
+    pub fn sample_gpu_percent() -> f32 {
+        0.0
+    }
+}
+
+static GPU_NAME_CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn get_gpu_name() -> String {
+    GPU_NAME_CACHE.get_or_init(read_gpu_name_registry).clone()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,11 +334,16 @@ pub fn get_telemetry() -> SystemTelemetry {
         0.0
     };
 
+    let gpu_percent = gpu_pdh::sample_gpu_percent();
+    let gpu_name = get_gpu_name();
+
     SystemTelemetry {
         cpu_percent,
         mem_used_gb,
         mem_total_gb,
         mem_percent,
+        gpu_percent,
+        gpu_name,
         disk_used_gb: disk_used_gb as f32,
         disk_total_gb: disk_total_gb as f32,
         disk_percent,

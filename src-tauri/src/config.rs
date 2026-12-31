@@ -31,6 +31,15 @@ pub struct AppointmentItem {
     pub source: String, // "local" | "google"
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StickyNoteItem {
+    pub id: String,
+    pub text: String,
+    pub color: String, // "yellow" | "green" | "blue" | "pink" | "purple"
+    pub updated_at: u64,
+}
+
 pub fn default_window_animation_style() -> String {
     "genie".to_string()
 }
@@ -43,9 +52,14 @@ pub fn default_lyric_font_size() -> f32 {
     12.0
 }
 
+pub fn default_notch_hover_sensitivity() -> String {
+    "medium".to_string()
+}
+
 pub fn default_status_pills_items() -> Vec<String> {
     vec![
         "usb".to_string(),
+        "system".to_string(),
         "wifi".to_string(),
         "volume".to_string(),
         "date".to_string(),
@@ -79,11 +93,126 @@ pub fn default_glass_opacity() -> u32 {
 pub fn default_enabled_notch_tabs() -> Vec<String> {
     vec![
         "media".to_string(),
-        "notifs".to_string(),
         "focus".to_string(),
-        "quick-share".to_string(),
         "calendar".to_string(),
     ]
+}
+
+pub fn default_icon_style() -> String {
+    "default".to_string()
+}
+
+pub fn default_icon_style_tone() -> String {
+    "auto".to_string()
+}
+
+pub fn default_icon_tint_color() -> String {
+    "auto".to_string()
+}
+
+pub fn default_status_pills_position() -> String {
+    "top-right".to_string()
+}
+
+pub fn default_status_pills_split_edge() -> String {
+    "top".to_string()
+}
+
+pub fn default_status_pills_left_items() -> Vec<String> {
+    vec!["date".to_string(), "clock".to_string()]
+}
+
+pub fn default_status_pills_right_items() -> Vec<String> {
+    vec![
+        "usb".to_string(),
+        "system".to_string(),
+        "wifi".to_string(),
+        "volume".to_string(),
+        "battery".to_string(),
+        "tray".to_string(),
+        "power".to_string(),
+    ]
+}
+
+pub fn default_notif_duration_secs() -> f32 {
+    3.0
+}
+
+pub fn default_system_notif_duration_secs() -> f32 {
+    3.5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppNotifRule {
+    pub enabled: bool,
+    pub duration_secs: f32, // 0.0 = manual close only; otherwise 1.5..=15.0
+    pub suppress_native_banner: bool,
+}
+
+impl Default for AppNotifRule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            duration_secs: 3.0,
+            suppress_native_banner: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    #[serde(default = "default_notif_duration_secs")]
+    pub default_duration_secs: f32,
+    #[serde(default = "default_system_notif_duration_secs")]
+    pub system_duration_secs: f32,
+    #[serde(default = "default_true")]
+    pub queue_instead_of_replace: bool,
+    pub whatsapp: AppNotifRule,
+    pub discord: AppNotifRule,
+    pub telegram: AppNotifRule,
+    pub line: AppNotifRule,
+    pub calls: AppNotifRule,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            default_duration_secs: 3.0,
+            system_duration_secs: 3.5,
+            queue_instead_of_replace: true,
+            whatsapp: AppNotifRule::default(),
+            discord: AppNotifRule::default(),
+            telegram: AppNotifRule::default(),
+            line: AppNotifRule::default(),
+            calls: AppNotifRule {
+                enabled: true,
+                duration_secs: 15.0,
+                suppress_native_banner: true,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GamingConfig {
+    pub enabled: bool,
+    pub show_media_and_lyrics: bool,
+    pub show_notifications: bool,
+    pub custom_games: Vec<String>,
+}
+
+impl Default for GamingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            show_media_and_lyrics: true,
+            show_notifications: true,
+            custom_games: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,7 +226,13 @@ pub struct DockConfig {
     #[serde(default = "default_dock_auto_hide_delay_secs")]
     pub auto_hide_delay_secs: f32,
     pub hide_windows_taskbar: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide_windows_taskbar: bool,
     pub show_running_apps: bool,
+    #[serde(default = "default_true")]
+    pub show_app_labels: bool,
+    #[serde(default = "default_true")]
+    pub show_window_preview: bool,
     pub minimize_animation: bool,
     pub window_animation_style: String, // "genie" | "slide"
     pub finder_icon_style: String,      // "finder" | "blue-folder" | "windows"
@@ -111,6 +246,8 @@ pub struct DockConfig {
 pub struct NotchConfig {
     pub enabled: bool,
     pub auto_hide: bool,
+    #[serde(default = "default_notch_hover_sensitivity")]
+    pub hover_sensitivity: String, // "low" | "medium" | "high"
     #[serde(default = "default_true")]
     pub show_idle_clock: bool,
     pub always_visible: bool,
@@ -121,6 +258,10 @@ pub struct NotchConfig {
     pub lyric_highlight_color: String,
     pub lyric_color_match_artwork: bool,
     pub lyrics_offset_secs: f32,
+    #[serde(default = "default_true")]
+    pub lyrics_auto_sync: bool,
+    #[serde(default)]
+    pub lyrics_track_offsets: std::collections::HashMap<String, f32>,
     pub show_sound_hud: bool,
     pub show_brightness_hud: bool,
     pub show_battery_hud: bool,
@@ -136,6 +277,8 @@ pub struct NotchConfig {
     pub enabled_tabs: Vec<String>,
     pub drop_shelf: Vec<ShelfItem>,
     pub appointments: Vec<AppointmentItem>,
+    #[serde(default)]
+    pub sticky_notes: Vec<StickyNoteItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,12 +329,34 @@ pub struct YangituConfig {
     pub menubar_transparent: bool,
     pub status_pills_enabled: bool,
     pub status_pills_auto_hide: bool,
+    #[serde(default = "default_status_pills_position")]
+    pub status_pills_position: String, // "top-right" | "top-left" | "bottom-right" | "bottom-left"
+    #[serde(default)]
+    pub status_pills_split: bool,
+    #[serde(default = "default_status_pills_split_edge")]
+    pub status_pills_split_edge: String, // "top" | "bottom"
+    #[serde(default = "default_status_pills_left_items")]
+    pub status_pills_left_items: Vec<String>,
+    #[serde(default = "default_status_pills_right_items")]
+    pub status_pills_right_items: Vec<String>,
     pub status_pills_items: Vec<String>,
+    #[serde(default = "default_icon_style")]
+    pub icon_style: String, // "default" | "dark" | "clear" | "tinted"
+    #[serde(default = "default_icon_style_tone")]
+    pub icon_style_tone: String, // "light" | "dark" | "auto"
+    #[serde(default = "default_icon_tint_color")]
+    pub icon_tint_color: String, // "auto" or "#RRGGBB"
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
     pub power_pill_logo: String, // "windows" | "apple"
     #[serde(default = "default_power_menu_style")]
     pub power_menu_style: String, // "cards" | "classic"
     pub time_format: String, // "12h" | "24h"
     pub turbo_mode: bool,
+    #[serde(default = "default_true")]
+    pub auto_scale_monitor: bool,
+    #[serde(default)]
+    pub gaming: GamingConfig,
     pub dock: DockConfig,
     pub notch: NotchConfig,
     pub widgets: WidgetsConfig,
@@ -234,6 +399,17 @@ impl Default for AppointmentItem {
     }
 }
 
+impl Default for StickyNoteItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            text: String::new(),
+            color: "yellow".to_string(),
+            updated_at: 0,
+        }
+    }
+}
+
 impl Default for DockConfig {
     fn default() -> Self {
         Self {
@@ -244,7 +420,10 @@ impl Default for DockConfig {
             auto_hide: false,
             auto_hide_delay_secs: default_dock_auto_hide_delay_secs(),
             hide_windows_taskbar: false, // Safety first: always false by default
+            auto_hide_windows_taskbar: true,
             show_running_apps: true,
+            show_app_labels: true,
+            show_window_preview: true,
             minimize_animation: true,
             window_animation_style: default_window_animation_style(),
             finder_icon_style: default_finder_icon_style(),
@@ -260,6 +439,7 @@ impl Default for NotchConfig {
         Self {
             enabled: true,
             auto_hide: true, // Auto-hide OLED Dynamic Island when idle
+            hover_sensitivity: default_notch_hover_sensitivity(),
             show_idle_clock: true,
             always_visible: false,
             show_visualizer: false,
@@ -269,6 +449,8 @@ impl Default for NotchConfig {
             lyric_highlight_color: "#67E8F9".to_string(),
             lyric_color_match_artwork: false,
             lyrics_offset_secs: 0.0,
+            lyrics_auto_sync: true,
+            lyrics_track_offsets: std::collections::HashMap::new(),
             show_sound_hud: true,
             show_brightness_hud: true,
             show_battery_hud: true,
@@ -284,6 +466,7 @@ impl Default for NotchConfig {
             enabled_tabs: default_enabled_notch_tabs(),
             drop_shelf: Vec::new(),
             appointments: Vec::new(),
+            sticky_notes: Vec::new(),
         }
     }
 }
@@ -324,7 +507,7 @@ impl Default for CrashReportingConfig {
 impl Default for YangituConfig {
     fn default() -> Self {
         Self {
-            config_version: 19,
+            config_version: 23,
             language: "en".to_string(),
             launch_at_startup: false,
             theme: "liquid-glass".to_string(),
@@ -336,11 +519,22 @@ impl Default for YangituConfig {
             menubar_transparent: true,
             status_pills_enabled: true, // Top-right floating Date, Battery & Clock pills
             status_pills_auto_hide: true, // Auto-hide on fullscreen/maximized apps so X button is clickable
+            status_pills_position: default_status_pills_position(),
+            status_pills_split: false,
+            status_pills_split_edge: default_status_pills_split_edge(),
+            status_pills_left_items: default_status_pills_left_items(),
+            status_pills_right_items: default_status_pills_right_items(),
             status_pills_items: default_status_pills_items(),
+            icon_style: default_icon_style(),
+            icon_style_tone: default_icon_style_tone(),
+            icon_tint_color: default_icon_tint_color(),
+            notifications: NotificationsConfig::default(),
             power_pill_logo: default_power_pill_logo(),
             power_menu_style: default_power_menu_style(),
             time_format: "12h".to_string(),
             turbo_mode: false,
+            auto_scale_monitor: true,
+            gaming: GamingConfig::default(),
             dock: DockConfig::default(),
             notch: NotchConfig::default(),
             widgets: WidgetsConfig::default(),
@@ -658,6 +852,83 @@ pub fn load_config() -> YangituConfig {
                 cfg.config_version = 19;
                 changed = true;
             }
+            // Migrate v19 configs to v20 (Gaming Mode, monitor auto-scale, dock labels & live preview)
+            if cfg.config_version < 20 {
+                cfg.auto_scale_monitor = true;
+                cfg.dock.show_app_labels = true;
+                cfg.dock.show_window_preview = true;
+                cfg.gaming.show_media_and_lyrics = true;
+                cfg.gaming.show_notifications = true;
+                cfg.config_version = 20;
+                changed = true;
+            }
+            // Migrate v20 configs to v21 (System Monitor status pill, Windows auto-hide taskbar option, Sticky Notes)
+            // Note: preserve existing users' enabled_tabs untouched; fresh installs get ["media", "focus", "calendar"].
+            if cfg.config_version < 21 {
+                if cfg.status_pills_items.is_empty() {
+                    cfg.status_pills_items = default_status_pills_items();
+                } else if !cfg.status_pills_items.iter().any(|x| x == "system") {
+                    let insert_pos = cfg
+                        .status_pills_items
+                        .iter()
+                        .position(|x| x == "usb")
+                        .map(|i| i + 1)
+                        .unwrap_or(0);
+                    cfg.status_pills_items.insert(
+                        insert_pos.min(cfg.status_pills_items.len()),
+                        "system".to_string(),
+                    );
+                }
+                cfg.config_version = 21;
+                changed = true;
+            }
+            // Migrate v21 configs to v22 (Icon styles, 4-corner/split status pills, auto-sync lyrics, per-app notifications)
+            if cfg.config_version < 22 {
+                if !matches!(
+                    cfg.icon_style.as_str(),
+                    "default" | "dark" | "clear" | "tinted"
+                ) {
+                    cfg.icon_style = default_icon_style();
+                }
+                if !matches!(cfg.icon_style_tone.as_str(), "light" | "dark" | "auto") {
+                    cfg.icon_style_tone = default_icon_style_tone();
+                }
+                if cfg.icon_tint_color.trim().is_empty() {
+                    cfg.icon_tint_color = default_icon_tint_color();
+                }
+                if !matches!(
+                    cfg.status_pills_position.as_str(),
+                    "top-right" | "top-left" | "bottom-right" | "bottom-left"
+                ) {
+                    cfg.status_pills_position = default_status_pills_position();
+                }
+                if !matches!(cfg.status_pills_split_edge.as_str(), "top" | "bottom") {
+                    cfg.status_pills_split_edge = default_status_pills_split_edge();
+                }
+                if cfg.status_pills_left_items.is_empty() && cfg.status_pills_right_items.is_empty() {
+                    cfg.status_pills_left_items = default_status_pills_left_items();
+                    cfg.status_pills_right_items = default_status_pills_right_items();
+                }
+                cfg.notch.lyrics_auto_sync = true;
+                cfg.notifications.whatsapp.enabled = cfg.notch.show_whatsapp_hud;
+                cfg.notifications.discord.enabled = cfg.notch.show_whatsapp_hud;
+                cfg.notifications.telegram.enabled = cfg.notch.show_whatsapp_hud;
+                cfg.notifications.line.enabled = cfg.notch.show_whatsapp_hud;
+                cfg.notifications.calls.enabled = cfg.notch.show_call_hud;
+                cfg.config_version = 22;
+                changed = true;
+            }
+            // Migrate v22 configs to v23 (Dynamic Island hover reveal sensitivity)
+            if cfg.config_version < 23 {
+                if !matches!(
+                    cfg.notch.hover_sensitivity.as_str(),
+                    "low" | "medium" | "high"
+                ) {
+                    cfg.notch.hover_sensitivity = default_notch_hover_sensitivity();
+                }
+                cfg.config_version = 23;
+                changed = true;
+            }
             if changed {
                 let _ = save_config(&cfg);
             }
@@ -688,7 +959,29 @@ mod tests {
     #[test]
     fn default_config_safety_invariants() {
         let cfg = YangituConfig::default();
-        assert_eq!(cfg.config_version, 19);
+        assert_eq!(cfg.config_version, 23);
+        assert_eq!(cfg.notch.hover_sensitivity, "medium");
+        assert_eq!(cfg.icon_style, "default");
+        assert_eq!(cfg.icon_style_tone, "auto");
+        assert_eq!(cfg.icon_tint_color, "auto");
+        assert_eq!(cfg.status_pills_position, "top-right");
+        assert!(!cfg.status_pills_split);
+        assert!(cfg.notch.lyrics_auto_sync);
+        assert!(cfg.notifications.queue_instead_of_replace);
+        assert!((cfg.notifications.default_duration_secs - 3.0).abs() < 0.01);
+        assert!(cfg.dock.auto_hide_windows_taskbar);
+        assert!(cfg.notch.sticky_notes.is_empty());
+        assert_eq!(
+            cfg.notch.enabled_tabs,
+            vec!["media".to_string(), "focus".to_string(), "calendar".to_string()]
+        );
+        assert!(cfg.status_pills_items.contains(&"system".to_string()));
+        assert!(cfg.auto_scale_monitor);
+        assert!(!cfg.gaming.enabled);
+        assert!(cfg.gaming.show_media_and_lyrics);
+        assert!(cfg.gaming.show_notifications);
+        assert!(cfg.dock.show_app_labels);
+        assert!(cfg.dock.show_window_preview);
         assert!(cfg.notch.show_idle_clock);
         assert!(cfg.status_pills_enabled);
         assert!(cfg.status_pills_auto_hide);
@@ -705,7 +998,10 @@ mod tests {
         assert_eq!(cfg.dock.window_animation_style, "genie");
         assert!(cfg.notch.romanize_lyrics);
         assert!(!cfg.notch.lyric_color_match_artwork);
-        assert!(cfg.notch.enabled_tabs.iter().any(|t| t == "notifs"));
+        assert_eq!(
+            cfg.notch.enabled_tabs,
+            vec!["media".to_string(), "focus".to_string(), "calendar".to_string()]
+        );
         assert_eq!(cfg.language, "en");
         assert!(!cfg.launch_at_startup);
         assert!(!cfg.dock.hide_windows_taskbar);
@@ -773,8 +1069,10 @@ mod tests {
         assert_eq!(cfg.dock.window_animation_style, "genie");
         assert!(cfg.notch.romanize_lyrics);
         assert!(!cfg.notch.lyric_color_match_artwork);
-        assert_eq!(cfg.notch.enabled_tabs.len(), 5);
-        assert!(cfg.notch.enabled_tabs.contains(&"notifs".to_string()));
+        assert_eq!(cfg.notch.enabled_tabs.len(), 3);
+        assert!(cfg.notch.enabled_tabs.contains(&"media".to_string()));
+        assert!(cfg.notch.enabled_tabs.contains(&"focus".to_string()));
+        assert!(cfg.notch.enabled_tabs.contains(&"calendar".to_string()));
     }
 
     #[test]
@@ -790,7 +1088,7 @@ mod tests {
         assert!((cfg.notch.lyric_font_size - 12.0).abs() < 0.01);
         assert!(cfg.notch.show_screenshot_hud);
         assert_eq!(cfg.power_pill_logo, "windows");
-        assert_eq!(cfg.status_pills_items.len(), 8);
+        assert_eq!(cfg.status_pills_items.len(), 9);
     }
 
     #[test]
@@ -818,5 +1116,71 @@ mod tests {
         assert_eq!(cfg.glass_opacity, 40);
         assert_eq!(cfg.power_menu_style, "classic");
         assert!(cfg.notch.show_idle_clock);
+    }
+
+    #[test]
+    fn v19_config_deserializes_with_v20_defaults() {
+        let legacy = r#"{
+            "config_version": 19,
+            "turbo_mode": true,
+            "dock": { "icon_size": 40 }
+        }"#;
+        let cfg: YangituConfig = serde_json::from_str(legacy).expect("parse v19");
+        assert!(cfg.turbo_mode);
+        assert_eq!(cfg.dock.icon_size, 40);
+        assert!(cfg.auto_scale_monitor);
+        assert!(cfg.dock.show_app_labels);
+        assert!(cfg.dock.show_window_preview);
+        assert!(!cfg.gaming.enabled);
+        assert!(cfg.gaming.show_media_and_lyrics);
+        assert!(cfg.gaming.show_notifications);
+        assert!(cfg.gaming.custom_games.is_empty());
+    }
+
+    #[test]
+    fn v20_config_deserializes_with_v21_defaults() {
+        let legacy = r#"{
+            "config_version": 20,
+            "notch": { "enabled_tabs": ["media", "notifs", "focus", "quick-share", "calendar"] },
+            "status_pills_items": ["usb", "wifi", "volume", "date", "battery", "clock", "tray", "power"]
+        }"#;
+        let cfg: YangituConfig = serde_json::from_str(legacy).expect("parse v20");
+        assert!(cfg.dock.auto_hide_windows_taskbar);
+        assert!(cfg.notch.sticky_notes.is_empty());
+        // Existing user's enabled_tabs preserved
+        assert_eq!(cfg.notch.enabled_tabs.len(), 5);
+        assert!(cfg.notch.enabled_tabs.contains(&"notifs".to_string()));
+    }
+
+    #[test]
+    fn v21_config_deserializes_with_v22_defaults() {
+        let legacy = r#"{
+            "config_version": 21,
+            "status_pills_items": ["date", "clock", "wifi", "power"]
+        }"#;
+        let cfg: YangituConfig = serde_json::from_str(legacy).expect("parse v21");
+        assert_eq!(cfg.icon_style, "default");
+        assert_eq!(cfg.icon_style_tone, "auto");
+        assert_eq!(cfg.icon_tint_color, "auto");
+        assert_eq!(cfg.status_pills_position, "top-right");
+        assert!(!cfg.status_pills_split);
+        assert_eq!(cfg.status_pills_split_edge, "top");
+        assert_eq!(cfg.status_pills_left_items, vec!["date", "clock"]);
+        assert!(cfg.notch.lyrics_auto_sync);
+        assert!(cfg.notifications.queue_instead_of_replace);
+        assert!(cfg.notifications.whatsapp.enabled);
+        assert!((cfg.notifications.discord.duration_secs - 3.0).abs() < 0.01);
+        assert!((cfg.notifications.calls.duration_secs - 15.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn v22_config_deserializes_with_v23_defaults() {
+        let legacy = r#"{
+            "config_version": 22,
+            "notch": { "auto_hide": true }
+        }"#;
+        let cfg: YangituConfig = serde_json::from_str(legacy).expect("parse v22");
+        assert!(cfg.notch.auto_hide);
+        assert_eq!(cfg.notch.hover_sensitivity, "medium");
     }
 }
